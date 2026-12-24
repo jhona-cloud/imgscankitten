@@ -1,0 +1,6 @@
+{
+  "name": "Bitimage Workbench",
+  "description": "Client-side Bitimage file-to-BIP39 derivation studio, multi-threaded passphrase tester, wordlist builder, and Python script exporter modeled after the Corey Phillips BTC puzzle toolkit.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

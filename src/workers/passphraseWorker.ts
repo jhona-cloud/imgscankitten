@@ -1,0 +1,177 @@
+/// <reference lib="webworker" />
+import { HDKey } from '@scure/bip32';
+import { mnemonicToSeedSync, mnemonicToSeedWebcrypto } from '@scure/bip39';
+import { ripemd160 } from '@noble/hashes/legacy.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, concatBytes } from '@noble/hashes/utils.js';
+import { bech32, createBase58check } from '@scure/base';
+import type { AddressStandard } from '../lib/types';
+
+const b58check = createBase58check(sha256);
+
+const PURPOSE_MAP: Record<AddressStandard, number> = {
+  bip84: 84,
+  bip49: 49,
+  bip44: 44,
+};
+
+function hash160(bytes: Uint8Array): Uint8Array {
+  return ripemd160(sha256(bytes));
+}
+
+function pubkeyToAddress(pubkey: Uint8Array, standard: AddressStandard): string {
+  const pubHash = hash160(pubkey);
+  if (standard === 'bip84') {
+    return bech32.encode('bc', [0, ...bech32.toWords(pubHash)]);
+  }
+  if (standard === 'bip49') {
+    const witnessScript = concatBytes(new Uint8Array([0x00, 0x14]), pubHash);
+    return b58check.encode(concatBytes(new Uint8Array([0x05]), hash160(witnessScript)));
+  }
+  return b58check.encode(concatBytes(new Uint8Array([0x00]), pubHash));
+}
+
+function privateKeyToWif(privateKey: Uint8Array): string {
+  return b58check.encode(concatBytes(new Uint8Array([0x80]), privateKey, new Uint8Array([0x01])));
+}
+
+export interface WorkerRequestMessage {
+  type: 'batch';
+  batchId: number;
+  mnemonic: string;
+  candidates: string[];
+  targets: string[];
+  standards: AddressStandard[];
+  account: number;
+  change: number;
+  addressCount: number;
+}
+
+export interface WorkerStopMessage {
+  type: 'stop';
+}
+
+export type WorkerIncoming = WorkerRequestMessage | WorkerStopMessage;
+
+export interface WorkerProgressResponse {
+  type: 'progress';
+  batchId: number;
+  testedInBatch: number;
+  sample: string[];
+}
+
+export interface WorkerMatchResponse {
+  type: 'match';
+  batchId: number;
+  passphrase: string;
+  standard: AddressStandard;
+  path: string;
+  address: string;
+  publicKeyHex: string;
+  wif: string;
+  testedInBatch: number;
+}
+
+export interface WorkerDoneResponse {
+  type: 'done';
+  batchId: number;
+  testedInBatch: number;
+  lastSample: string[];
+}
+
+export interface WorkerErrorResponse {
+  type: 'error';
+  message: string;
+}
+
+let stopped = false;
+
+self.onmessage = async (event: MessageEvent<WorkerIncoming>) => {
+  const msg = event.data;
+  if (msg.type === 'stop') {
+    stopped = true;
+    return;
+  }
+
+  if (msg.type !== 'batch') return;
+  stopped = false;
+
+  const { batchId, mnemonic, candidates, targets, standards, account, change, addressCount } = msg;
+  const targetSet = new Set(targets.map((t) => t.trim().toLowerCase()).filter(Boolean));
+  const useWebCrypto = typeof globalThis.crypto !== 'undefined' && Boolean(globalThis.crypto.subtle);
+
+  let testedInBatch = 0;
+  let lastReported = 0;
+  let recent: string[] = [];
+
+  try {
+    for (let i = 0; i < candidates.length; i++) {
+      if (stopped) return;
+      const passphrase = candidates[i];
+      const normalizedPass = passphrase.normalize('NFKD');
+
+      const seedBytes = useWebCrypto
+        ? await mnemonicToSeedWebcrypto(mnemonic, normalizedPass)
+        : mnemonicToSeedSync(mnemonic, normalizedPass);
+
+      const root = HDKey.fromMasterSeed(seedBytes);
+
+      for (let s = 0; s < standards.length; s++) {
+        const std = standards[s];
+        const purpose = PURPOSE_MAP[std];
+        const acctNode = root.derive(`m/${purpose}'/0'/${account}'/${change}`);
+
+        for (let idx = 0; idx < addressCount; idx++) {
+          const child = acctNode.deriveChild(idx);
+          if (!child.publicKey || !child.privateKey) continue;
+          const address = pubkeyToAddress(child.publicKey, std);
+          if (targetSet.has(address.toLowerCase())) {
+            testedInBatch++;
+            const matchPayload: WorkerMatchResponse = {
+              type: 'match',
+              batchId,
+              passphrase,
+              standard: std,
+              path: `m/${purpose}'/0'/${account}'/${change}/${idx}`,
+              address,
+              publicKeyHex: bytesToHex(child.publicKey),
+              wif: privateKeyToWif(child.privateKey),
+              testedInBatch,
+            };
+            self.postMessage(matchPayload);
+            return;
+          }
+        }
+      }
+
+      testedInBatch++;
+      recent.push(passphrase);
+      if (recent.length > 6) recent.shift();
+
+      if (testedInBatch - lastReported >= 10) {
+        const progress: WorkerProgressResponse = {
+          type: 'progress',
+          batchId,
+          testedInBatch: testedInBatch - lastReported,
+          sample: recent.slice(),
+        };
+        lastReported = testedInBatch;
+        self.postMessage(progress);
+      }
+    }
+
+    const donePayload: WorkerDoneResponse = {
+      type: 'done',
+      batchId,
+      testedInBatch: testedInBatch - lastReported,
+      lastSample: recent.slice(),
+    };
+    self.postMessage(donePayload);
+  } catch (err) {
+    const errorPayload: WorkerErrorResponse = {
+      type: 'error',
+      message: err instanceof Error ? err.message : String(err),
+    };
+    self.postMessage(errorPayload);
+  }
+};

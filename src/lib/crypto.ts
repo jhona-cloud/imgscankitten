@@ -1,0 +1,287 @@
+import { HDKey } from '@scure/bip32';
+import {
+  entropyToMnemonic,
+  mnemonicToEntropy,
+  mnemonicToSeedSync,
+  mnemonicToSeedWebcrypto,
+  validateMnemonic,
+} from '@scure/bip39';
+import { wordlist as englishWordlist } from '@scure/bip39/wordlists/english.js';
+import { ripemd160 } from '@noble/hashes/legacy.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, concatBytes, utf8ToBytes } from '@noble/hashes/utils.js';
+import { bech32, createBase58check } from '@scure/base';
+import type {
+  AddressStandard,
+  DerivedAddress,
+  EntropyBits,
+  FileDigestResult,
+  FileEncodingMode,
+} from './types';
+
+const b58check = createBase58check(sha256);
+
+export const STANDARD_META: Record<
+  AddressStandard,
+  { label: string; shortLabel: string; purpose: number; prefix: string; description: string }
+> = {
+  bip84: {
+    label: 'BIP-84 Native SegWit',
+    shortLabel: 'BIP-84',
+    purpose: 84,
+    prefix: 'bc1q',
+    description: 'Bech32 P2WPKH addresses (standard for bc1q… targets)',
+  },
+  bip49: {
+    label: 'BIP-49 Nested SegWit',
+    shortLabel: 'BIP-49',
+    purpose: 49,
+    prefix: '3',
+    description: 'P2SH-wrapped SegWit addresses starting with 3',
+  },
+  bip44: {
+    label: 'BIP-44 Legacy',
+    shortLabel: 'BIP-44',
+    purpose: 44,
+    prefix: '1',
+    description: 'Legacy P2PKH addresses starting with 1',
+  },
+};
+
+export function hash160(bytes: Uint8Array): Uint8Array {
+  return ripemd160(sha256(bytes));
+}
+
+export function pubkeyToAddress(pubkey: Uint8Array, standard: AddressStandard): string {
+  const pubHash = hash160(pubkey);
+  if (standard === 'bip84') {
+    const words = bech32.toWords(pubHash);
+    return bech32.encode('bc', [0, ...words]);
+  }
+  if (standard === 'bip49') {
+    const witnessScript = concatBytes(new Uint8Array([0x00, 0x14]), pubHash);
+    const scriptHash = hash160(witnessScript);
+    return b58check.encode(concatBytes(new Uint8Array([0x05]), scriptHash));
+  }
+  return b58check.encode(concatBytes(new Uint8Array([0x00]), pubHash));
+}
+
+export function privateKeyToWif(privateKey: Uint8Array): string {
+  return b58check.encode(concatBytes(new Uint8Array([0x80]), privateKey, new Uint8Array([0x01])));
+}
+
+export function normalizeMnemonic(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+export interface MnemonicValidation {
+  normalized: string;
+  wordCount: number;
+  isValid: boolean;
+  invalidWords: string[];
+  error: string | null;
+}
+
+const ENGLISH_SET = new Set(englishWordlist);
+
+export function inspectMnemonic(raw: string): MnemonicValidation {
+  const normalized = normalizeMnemonic(raw);
+  if (!normalized) {
+    return {
+      normalized: '',
+      wordCount: 0,
+      isValid: false,
+      invalidWords: [],
+      error: 'Enter a BIP-39 mnemonic phrase or upload a file to derive one.',
+    };
+  }
+  const words = normalized.split(' ');
+  const invalidWords = words.filter((w) => !ENGLISH_SET.has(w));
+  if (invalidWords.length > 0) {
+    return {
+      normalized,
+      wordCount: words.length,
+      isValid: false,
+      invalidWords,
+      error: `Unknown BIP-39 word${invalidWords.length > 1 ? 's' : ''}: ${invalidWords.slice(0, 4).join(', ')}`,
+    };
+  }
+  if (![12, 15, 18, 21, 24].includes(words.length)) {
+    return {
+      normalized,
+      wordCount: words.length,
+      isValid: false,
+      invalidWords: [],
+      error: `Expected 12, 15, 18, 21, or 24 words (got ${words.length}).`,
+    };
+  }
+  const valid = validateMnemonic(normalized, englishWordlist);
+  return {
+    normalized,
+    wordCount: words.length,
+    isValid: valid,
+    invalidWords: [],
+    error: valid ? null : 'Invalid BIP-39 checksum. Check word order and spelling.',
+  };
+}
+
+export function generateRandomMnemonic(bits: EntropyBits = 256): string {
+  const bytes = new Uint8Array(bits / 8);
+  crypto.getRandomValues(bytes);
+  return entropyToMnemonic(bytes, englishWordlist);
+}
+
+export function getMnemonicEntropyHex(mnemonic: string): string | null {
+  try {
+    return bytesToHex(mnemonicToEntropy(normalizeMnemonic(mnemonic), englishWordlist));
+  } catch {
+    return null;
+  }
+}
+
+export function buildDerivationPath(
+  standard: AddressStandard,
+  account: number,
+  change: number,
+  index: number,
+): string {
+  const purpose = STANDARD_META[standard].purpose;
+  return `m/${purpose}'/0'/${account}'/${change}/${index}`;
+}
+
+export async function deriveSeedHexAndBytes(
+  mnemonic: string,
+  passphrase: string,
+): Promise<{ seedBytes: Uint8Array; seedHex: string }> {
+  const normalized = normalizeMnemonic(mnemonic);
+  const normalizedPass = passphrase.normalize('NFKD');
+  let seedBytes: Uint8Array;
+  if (typeof globalThis.crypto !== 'undefined' && globalThis.crypto.subtle) {
+    seedBytes = await mnemonicToSeedWebcrypto(normalized, normalizedPass);
+  } else {
+    seedBytes = mnemonicToSeedSync(normalized, normalizedPass);
+  }
+  return { seedBytes, seedHex: bytesToHex(seedBytes) };
+}
+
+export function deriveAddressesFromSeed(
+  seedBytes: Uint8Array,
+  standard: AddressStandard,
+  account: number,
+  change: number,
+  startIndex: number,
+  count: number,
+  targetSet?: Set<string>,
+): DerivedAddress[] {
+  const root = HDKey.fromMasterSeed(seedBytes);
+  const purpose = STANDARD_META[standard].purpose;
+  const accountNode = root.derive(`m/${purpose}'/0'/${account}'/${change}`);
+  const results: DerivedAddress[] = [];
+  for (let i = 0; i < count; i++) {
+    const idx = startIndex + i;
+    const child = accountNode.deriveChild(idx);
+    if (!child.publicKey || !child.privateKey) continue;
+    const address = pubkeyToAddress(child.publicKey, standard);
+    const path = `m/${purpose}'/0'/${account}'/${change}/${idx}`;
+    results.push({
+      standard,
+      index: idx,
+      path,
+      address,
+      publicKeyHex: bytesToHex(child.publicKey),
+      wif: privateKeyToWif(child.privateKey),
+      isMatch: targetSet ? targetSet.has(address.toLowerCase()) : false,
+    });
+  }
+  return results;
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Failed to read file as Data URI.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+export async function processFileToMnemonic(
+  file: File,
+  encodingMode: FileEncodingMode,
+  entropyBits: EntropyBits,
+): Promise<FileDigestResult> {
+  let hashInput: Uint8Array;
+  let dataUriPreview: string | undefined;
+  let dataUriLength: number | undefined;
+  let imagePreviewUrl: string | undefined;
+
+  if (file.type.startsWith('image/')) {
+    imagePreviewUrl = await readFileAsDataUrl(file);
+  }
+
+  if (encodingMode === 'base64Payload' || encodingMode === 'dataUri') {
+    const dataUrl = imagePreviewUrl ?? (await readFileAsDataUrl(file));
+    let targetString = dataUrl;
+    if (encodingMode === 'base64Payload') {
+      const marker = 'base64,';
+      const markerIdx = dataUrl.lastIndexOf(marker);
+      if (markerIdx >= 0) {
+        targetString = dataUrl.slice(markerIdx + marker.length);
+      } else {
+        const commaIdx = dataUrl.lastIndexOf(',');
+        if (commaIdx >= 0) {
+          targetString = dataUrl.slice(commaIdx + 1);
+        }
+      }
+    }
+    dataUriLength = targetString.length;
+    dataUriPreview =
+      targetString.length > 140
+        ? `${targetString.slice(0, 96)}…${targetString.slice(-28)}`
+        : targetString;
+    hashInput = utf8ToBytes(targetString);
+  } else {
+    const buffer = await file.arrayBuffer();
+    hashInput = new Uint8Array(buffer);
+  }
+
+  const fullHash = sha256(hashInput);
+  const sha256Hex = bytesToHex(fullHash);
+  const entropyBytes = entropyBits === 128 ? fullHash.slice(0, 16) : fullHash;
+  const mnemonic = entropyToMnemonic(entropyBytes, englishWordlist);
+
+  return {
+    fileName: file.name,
+    fileSize: file.size,
+    mimeType: file.type || 'application/octet-stream',
+    encodingMode,
+    dataUriPreview,
+    dataUriLength,
+    sha256Hex,
+    entropyHex: bytesToHex(entropyBytes),
+    entropyBits,
+    mnemonic,
+    imagePreviewUrl,
+  };
+}
+
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export function formatDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return '—';
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  const totalSec = Math.floor(ms / 1000);
+  if (totalSec < 60) return `${totalSec}s`;
+  const min = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  if (min < 60) return `${min}m ${sec}s`;
+  const hr = Math.floor(min / 60);
+  return `${hr}h ${min % 60}m`;
+}
