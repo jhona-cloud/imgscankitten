@@ -53,7 +53,7 @@ function toLeetBasic(input: string): string {
 }
 
 function parseLines(raw: string, keepEmpty = false): string[] {
-  const lines = raw.split(/\r?\n/).map((l) => l.trim());
+  const lines = raw.split(/\r?\n/).map((l) => l.replace(/\r$/, ''));
   const filtered = lines.filter((l) => l.length > 0);
   if (keepEmpty && filtered.length === 0) return [''];
   return filtered;
@@ -76,7 +76,8 @@ export function applyCaseMutations(
 
 /**
  * Controlled multiword candidate generator supporting 2-word and 3-word combinations,
- * exact spacing (separator preserved verbatim), strict deduplication, and configurable cap.
+ * exact spacing (separator and source token whitespace preserved verbatim),
+ * strict deduplication, and accurate candidate-limit truncation reporting.
  */
 export function generateMultiwordCombinations(options: MultiwordGeneratorOptions): {
   candidates: string[];
@@ -84,9 +85,10 @@ export function generateMultiwordCombinations(options: MultiwordGeneratorOptions
   estimatedTotal: number;
   truncated: boolean;
 } {
+  // Preserve intentional leading, trailing, and internal whitespace; strip only CR from CRLF.
   const rawWords = options.wordsText
     .split(/\r?\n/)
-    .map((w) => w.replace(/\r$/, '').trim())
+    .map((w) => w.replace(/\r$/, ''))
     .filter((w) => w.length > 0);
 
   const uniqueWords: string[] = [];
@@ -123,13 +125,21 @@ export function generateMultiwordCombinations(options: MultiwordGeneratorOptions
   const results = new Set<string>();
   let truncated = false;
 
+  const tryAdd = (candidate: string): boolean => {
+    if (results.has(candidate)) return true;
+    if (results.size >= limit) {
+      truncated = true;
+      return false;
+    }
+    results.add(candidate);
+    return true;
+  };
+
   if (minW <= 2 && maxW >= 2) {
     outer2: for (let i = 0; i < n; i++) {
       for (let j = 0; j < n; j++) {
         if (!options.allowWordReuse && i === j) continue;
-        results.add(`${uniqueWords[i]}${sep}${uniqueWords[j]}`);
-        if (results.size >= limit) {
-          truncated = true;
+        if (!tryAdd(`${uniqueWords[i]}${sep}${uniqueWords[j]}`)) {
           break outer2;
         }
       }
@@ -142,9 +152,7 @@ export function generateMultiwordCombinations(options: MultiwordGeneratorOptions
         if (!options.allowWordReuse && i === j) continue;
         for (let k = 0; k < n; k++) {
           if (!options.allowWordReuse && (k === i || k === j)) continue;
-          results.add(`${uniqueWords[i]}${sep}${uniqueWords[j]}${sep}${uniqueWords[k]}`);
-          if (results.size >= limit) {
-            truncated = true;
+          if (!tryAdd(`${uniqueWords[i]}${sep}${uniqueWords[j]}${sep}${uniqueWords[k]}`)) {
             break outer3;
           }
         }
@@ -156,7 +164,7 @@ export function generateMultiwordCombinations(options: MultiwordGeneratorOptions
     candidates: Array.from(results),
     uniqueWordCount: n,
     estimatedTotal,
-    truncated: truncated || estimatedTotal > results.size,
+    truncated,
   };
 }
 
@@ -200,12 +208,13 @@ export function generateWordlist(options: WordlistBuilderOptions): {
         for (const num of numbers) {
           const left = pre ? `${pre}${sep}${base}` : base;
           const withSuf = suf ? `${left}${sep}${suf}` : left;
-          const candidate = num ? `${withSuf}${num}` : withSuf;
-          set.add(candidate.normalize('NFKD'));
+          const candidate = (num ? `${withSuf}${num}` : withSuf).normalize('NFKD');
+          if (set.has(candidate)) continue;
           if (set.size >= maxResults) {
             truncated = true;
             break outer;
           }
+          set.add(candidate);
         }
       }
     }

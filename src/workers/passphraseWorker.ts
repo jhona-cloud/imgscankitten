@@ -6,6 +6,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, concatBytes } from '@noble/hashes/utils.js';
 import { bech32, createBase58check } from '@scure/base';
 import type { AddressStandard } from '../lib/types';
+import { runInterruptibleBatch, type BatchControlState } from '../lib/workerPause';
 
 const b58check = createBase58check(sha256);
 
@@ -52,17 +53,29 @@ export interface WorkerRequestMessage {
   addressCount: number;
 }
 
+export interface WorkerPauseMessage {
+  type: 'pause';
+}
+
 export interface WorkerStopMessage {
   type: 'stop';
 }
 
-export type WorkerIncoming = WorkerRequestMessage | WorkerStopMessage;
+export type WorkerIncoming = WorkerRequestMessage | WorkerPauseMessage | WorkerStopMessage;
 
 export interface WorkerProgressResponse {
   type: 'progress';
   batchId: number;
   testedInBatch: number;
   sample: string[];
+}
+
+export interface WorkerPausedResponse {
+  type: 'paused';
+  batchId: number;
+  testedInBatch: number;
+  nextOffset: number;
+  lastSample: string[];
 }
 
 export interface WorkerMatchResponse {
@@ -88,17 +101,26 @@ export interface WorkerErrorResponse {
   message: string;
 }
 
-let stopped = false;
+const control: BatchControlState = {
+  paused: false,
+  stopped: false,
+};
 
 self.onmessage = async (event: MessageEvent<WorkerIncoming>) => {
   const msg = event.data;
   if (msg.type === 'stop') {
-    stopped = true;
+    control.stopped = true;
+    control.paused = false;
+    return;
+  }
+  if (msg.type === 'pause') {
+    control.paused = true;
     return;
   }
 
   if (msg.type !== 'batch') return;
-  stopped = false;
+  control.paused = false;
+  control.stopped = false;
 
   const {
     batchId,
@@ -121,73 +143,90 @@ self.onmessage = async (event: MessageEvent<WorkerIncoming>) => {
   const targetSet = new Set(targets.map((t) => t.trim().toLowerCase()).filter(Boolean));
   const useWebCrypto = typeof globalThis.crypto !== 'undefined' && Boolean(globalThis.crypto.subtle);
 
-  let testedInBatch = 0;
-  let lastReported = 0;
-  const recent: string[] = [];
+  const resultHolder: { match: Omit<WorkerMatchResponse, 'testedInBatch'> | null } = {
+    match: null,
+  };
 
   try {
-    for (let i = 0; i < candidates.length; i++) {
-      if (stopped) return;
-      const passphrase = candidates[i];
-      const normalizedPass = normalizePassphraseNFKD(passphrase);
+    const outcome = await runInterruptibleBatch(
+      candidates,
+      control,
+      async (passphrase) => {
+        const normalizedPass = normalizePassphraseNFKD(passphrase);
+        const seedBytes = useWebCrypto
+          ? await mnemonicToSeedWebcrypto(normalizedMnemonic, normalizedPass)
+          : mnemonicToSeedSync(normalizedMnemonic, normalizedPass);
 
-      const seedBytes = useWebCrypto
-        ? await mnemonicToSeedWebcrypto(normalizedMnemonic, normalizedPass)
-        : mnemonicToSeedSync(normalizedMnemonic, normalizedPass);
+        const root = HDKey.fromMasterSeed(seedBytes);
 
-      const root = HDKey.fromMasterSeed(seedBytes);
+        for (let s = 0; s < standards.length; s++) {
+          const std = standards[s];
+          const purpose = PURPOSE_MAP[std];
+          const acctNode = root.derive(`m/${purpose}'/0'/${safeAccount}'/${safeChange}`);
 
-      for (let s = 0; s < standards.length; s++) {
-        const std = standards[s];
-        const purpose = PURPOSE_MAP[std];
-        const acctNode = root.derive(`m/${purpose}'/0'/${safeAccount}'/${safeChange}`);
-
-        for (let offset = 0; offset < safeCount; offset++) {
-          const idx = safeStartIndex + offset;
-          const child = acctNode.deriveChild(idx);
-          if (!child.publicKey) continue;
-          const address = pubkeyToAddress(child.publicKey, std);
-          if (targetSet.has(address.toLowerCase())) {
-            testedInBatch++;
-            const matchPayload: WorkerMatchResponse = {
-              type: 'match',
-              batchId,
-              passphrase,
-              standard: std,
-              path: `m/${purpose}'/0'/${safeAccount}'/${safeChange}/${idx}`,
-              address,
-              publicKeyHex: bytesToHex(child.publicKey),
-              testedInBatch,
-            };
-            self.postMessage(matchPayload);
-            return;
+          for (let offset = 0; offset < safeCount; offset++) {
+            const idx = safeStartIndex + offset;
+            const child = acctNode.deriveChild(idx);
+            if (!child.publicKey) continue;
+            const address = pubkeyToAddress(child.publicKey, std);
+            if (targetSet.has(address.toLowerCase())) {
+              resultHolder.match = {
+                type: 'match',
+                batchId,
+                passphrase,
+                standard: std,
+                path: `m/${purpose}'/0'/${safeAccount}'/${safeChange}/${idx}`,
+                address,
+                publicKeyHex: bytesToHex(child.publicKey),
+              };
+              return true;
+            }
           }
         }
-      }
-
-      testedInBatch++;
-      recent.push(passphrase);
-      if (recent.length > 6) recent.shift();
-
-      if (testedInBatch - lastReported >= 10) {
+        return false;
+      },
+      (delta, sample) => {
         const progress: WorkerProgressResponse = {
           type: 'progress',
           batchId,
-          testedInBatch: testedInBatch - lastReported,
-          sample: recent.slice(),
+          testedInBatch: delta,
+          sample,
         };
-        lastReported = testedInBatch;
         self.postMessage(progress);
-      }
+      },
+      10,
+    );
+
+    if (outcome.status === 'matched' && resultHolder.match) {
+      const payload: WorkerMatchResponse = {
+        ...resultHolder.match,
+        testedInBatch: outcome.testedCount,
+      };
+      self.postMessage(payload);
+      return;
     }
 
-    const donePayload: WorkerDoneResponse = {
-      type: 'done',
-      batchId,
-      testedInBatch: testedInBatch - lastReported,
-      lastSample: recent.slice(),
-    };
-    self.postMessage(donePayload);
+    if (outcome.status === 'paused') {
+      const pausedPayload: WorkerPausedResponse = {
+        type: 'paused',
+        batchId,
+        testedInBatch: outcome.testedCount,
+        nextOffset: outcome.nextOffset,
+        lastSample: outcome.sample,
+      };
+      self.postMessage(pausedPayload);
+      return;
+    }
+
+    if (outcome.status === 'done') {
+      const donePayload: WorkerDoneResponse = {
+        type: 'done',
+        batchId,
+        testedInBatch: outcome.testedCount,
+        lastSample: outcome.sample,
+      };
+      self.postMessage(donePayload);
+    }
   } catch (err) {
     const errorPayload: WorkerErrorResponse = {
       type: 'error',

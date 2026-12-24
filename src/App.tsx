@@ -1,12 +1,15 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { AlertCircle, CheckCircle2, RefreshCw } from 'lucide-react';
 import { DeriveView } from './components/DeriveView';
 import { SearchView } from './components/SearchView';
 import { SpecView } from './components/SpecView';
 import { WordlistBuilderView } from './components/WordlistBuilderView';
+import { runKittenCalibration } from './lib/crypto';
 import {
   PUZZLE_CONSTANTS,
   type AddressStandard,
   type AppTab,
+  type CalibrationResult,
   type FileDigestResult,
   type SearchSessionRecord,
 } from './lib/types';
@@ -71,6 +74,31 @@ export default function App() {
   const [history, setHistory] = useState<SearchSessionRecord[]>(() =>
     loadStorage(STORAGE_KEYS.history, []),
   );
+  const [calibration, setCalibration] = useState<CalibrationResult | null>(null);
+  const [isCalibrating, setIsCalibrating] = useState(false);
+
+  const executeCalibration = useCallback(async () => {
+    setIsCalibrating(true);
+    try {
+      const result = await runKittenCalibration();
+      setCalibration(result);
+    } catch {
+      setCalibration({
+        passed: false,
+        path: PUZZLE_CONSTANTS.defaultPath,
+        expectedAddress: PUZZLE_CONSTANTS.noPassphraseAddress,
+        derivedAddress: '',
+        mnemonicNormalizedNFKD: false,
+        passphraseNormalizedNFKD: false,
+      });
+    } finally {
+      setIsCalibrating(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void executeCalibration();
+  }, [executeCalibration]);
 
   useEffect(() => {
     saveStorage(STORAGE_KEYS.mnemonic, mnemonic);
@@ -213,6 +241,58 @@ export default function App() {
             <span>Everything runs privately in your browser</span>
           </p>
         </div>
+
+        {/* Always-visible automatic BIP-39 / BIP-32 / BIP-84 calibration check */}
+        <section
+          aria-label="Kitten calibration status"
+          className={`rounded-xl border px-4 py-3 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs ${
+            calibration === null
+              ? 'bg-white border-slate-200 text-slate-700'
+              : calibration.passed
+                ? 'bg-emerald-50/60 border-emerald-200 text-emerald-950'
+                : 'bg-red-50 border-red-200 text-red-950'
+          }`}
+        >
+          <div className="space-y-1 min-w-0">
+            <div className="flex items-center gap-2 font-semibold">
+              {calibration === null ? (
+                <RefreshCw className="w-3.5 h-3.5 animate-spin text-slate-500 shrink-0" aria-hidden="true" />
+              ) : calibration.passed ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" aria-hidden="true" />
+              ) : (
+                <AlertCircle className="w-4 h-4 text-red-700 shrink-0" aria-hidden="true" />
+              )}
+              <span>
+                {calibration === null
+                  ? 'Running BIP-84 kitten calibration check…'
+                  : calibration.passed
+                    ? `Calibration Passed (${calibration.path})`
+                    : `Calibration Failed (${calibration.path})`}
+              </span>
+            </div>
+            {calibration ? (
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[11px] text-slate-700">
+                <span>
+                  Expected:{' '}
+                  <span className="text-slate-900 break-all">{calibration.expectedAddress}</span>
+                </span>
+                <span>
+                  Derived:{' '}
+                  <span className="text-slate-900 break-all">{calibration.derivedAddress || '—'}</span>
+                </span>
+              </div>
+            ) : null}
+          </div>
+          <button
+            type="button"
+            disabled={isCalibrating}
+            onClick={() => void executeCalibration()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white border border-slate-200 text-slate-700 rounded-lg hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer self-start md:self-center"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isCalibrating ? 'animate-spin' : ''}`} aria-hidden="true" />
+            {isCalibrating ? 'Checking…' : 'Run Calibration'}
+          </button>
+        </section>
 
         {activeTab === 'derive' ? (
           <DeriveView

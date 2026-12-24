@@ -161,3 +161,166 @@ test('exported Python runner script never exposes WIF or private keys', () => {
   assert.equal(script.includes('unicodedata.normalize("NFKD"'), true);
   assert.equal(script.includes('DEFAULT_START_INDEX = 2'), true);
 });
+
+test('case 1: runKittenCalibration is wired to automatic startup check and button in App UI', async () => {
+  const { readFileSync } = await import('node:fs');
+  const appSource = readFileSync(new URL('../../App.tsx', import.meta.url), 'utf8');
+  assert.equal(appSource.includes('runKittenCalibration()'), true);
+  assert.equal(appSource.includes('calibration.expectedAddress'), true);
+  assert.equal(appSource.includes('calibration.derivedAddress'), true);
+  assert.equal(appSource.includes('Calibration Passed'), true);
+  assert.equal(appSource.includes('Calibration Failed'), true);
+  assert.equal(appSource.includes('Run Calibration'), true);
+});
+
+test('case 2: generateMultiwordCombinations and generateWordlist report truncation accurately at exact limit', async () => {
+  const { generateWordlist } = await import('../generators.ts');
+
+  // Exact limit (6 candidates, maxResults 6) MUST NOT report truncated
+  const exact = generateMultiwordCombinations({
+    wordsText: 'alpha\nbeta\ngamma',
+    minWords: 2,
+    maxWords: 2,
+    separator: ' ',
+    allowWordReuse: false,
+    maxResults: 6,
+  });
+  assert.equal(exact.candidates.length, 6);
+  assert.equal(exact.estimatedTotal, 6);
+  assert.equal(exact.truncated, false);
+
+  // Over limit by 1 (6 candidates, maxResults 5) MUST report truncated
+  const over = generateMultiwordCombinations({
+    wordsText: 'alpha\nbeta\ngamma',
+    minWords: 2,
+    maxWords: 2,
+    separator: ' ',
+    allowWordReuse: false,
+    maxResults: 5,
+  });
+  assert.equal(over.candidates.length, 5);
+  assert.equal(over.estimatedTotal, 6);
+  assert.equal(over.truncated, true);
+
+  // Duplicate inputs collapsing to exact limit MUST NOT report truncated
+  const dedupExact = generateMultiwordCombinations({
+    wordsText: 'cat\ncat\ndog',
+    minWords: 2,
+    maxWords: 2,
+    separator: '-',
+    allowWordReuse: false,
+    maxResults: 2,
+  });
+  assert.equal(dedupExact.candidates.length, 2);
+  assert.equal(dedupExact.truncated, false);
+
+  // generateWordlist exact limit check (2 words * 1 prefix * 1 suffix * 1 num = 2)
+  const wlExact = generateWordlist({
+    baseWordsText: 'one\ntwo',
+    prefixesText: '',
+    suffixesText: '',
+    separator: '',
+    cases: { original: true, lower: false, title: false, upper: false, leet: false },
+    useNumericRange: false,
+    rangeStart: 0,
+    rangeEnd: 0,
+    zeroPad: false,
+    maxResults: 2,
+  });
+  assert.equal(wlExact.candidates.length, 2);
+  assert.equal(wlExact.truncated, false);
+});
+
+test('case 3: preserve intentional leading, trailing, and internal whitespace in source candidate tokens', async () => {
+  const { generateWordlist } = await import('../generators.ts');
+
+  const multi = generateMultiwordCombinations({
+    wordsText: ' kitten\ncat \na  b',
+    minWords: 2,
+    maxWords: 2,
+    separator: '|',
+    allowWordReuse: false,
+    maxResults: 100,
+  });
+  assert.equal(multi.uniqueWordCount, 3);
+  assert.equal(multi.candidates.includes(' kitten|cat '), true);
+  assert.equal(multi.candidates.includes('cat | kitten'), true);
+  assert.equal(multi.candidates.includes(' kitten|a  b'), true);
+
+  // Distinct whitespace-padded tokens must NOT collapse into the same word
+  const distinct = generateMultiwordCombinations({
+    wordsText: 'cat\n cat\ncat ',
+    minWords: 2,
+    maxWords: 2,
+    separator: '-',
+    allowWordReuse: false,
+    maxResults: 100,
+  });
+  assert.equal(distinct.uniqueWordCount, 3);
+  assert.equal(distinct.candidates.length, 6);
+
+  // Affix wordlist preserves intentional whitespace on base, prefix, and suffix
+  const wl = generateWordlist({
+    baseWordsText: ' cat ',
+    prefixesText: 'my ',
+    suffixesText: ' !',
+    separator: '',
+    cases: { original: true, lower: false, title: false, upper: false, leet: false },
+    useNumericRange: false,
+    rangeStart: 0,
+    rangeEnd: 0,
+    zeroPad: false,
+    maxResults: 100,
+  });
+  assert.equal(wl.candidates.includes('my  cat  !'), true);
+});
+
+test('case 4: worker batch pauses promptly mid-batch and resumes without skipping or duplicating candidates', async () => {
+  const { runInterruptibleBatch } = await import('../workerPause.ts');
+
+  const allCandidates = Array.from({ length: 12 }, (_, i) => `cand-${i}`);
+  const visited: string[] = [];
+  const control = { paused: false, stopped: false };
+
+  const firstPass = await runInterruptibleBatch(
+    allCandidates,
+    control,
+    async (candidate, offset) => {
+      await Promise.resolve();
+      visited.push(candidate);
+      if (offset === 2) {
+        // Simulate pause arriving while candidate index 2 is in flight
+        control.paused = true;
+      }
+      return false;
+    },
+    undefined,
+    10,
+  );
+
+  // Must halt immediately after offset 2 (processed only 3 of 12 candidates)
+  assert.equal(firstPass.status, 'paused');
+  assert.equal(firstPass.nextOffset, 3);
+  assert.equal(firstPass.testedCount, 3);
+  assert.deepEqual(visited, ['cand-0', 'cand-1', 'cand-2']);
+
+  // Resume with exact unchecked slice
+  control.paused = false;
+  const remainder = allCandidates.slice(firstPass.nextOffset);
+  const secondPass = await runInterruptibleBatch(
+    remainder,
+    control,
+    async (candidate) => {
+      await Promise.resolve();
+      visited.push(candidate);
+      return false;
+    },
+    undefined,
+    10,
+  );
+
+  assert.equal(secondPass.status, 'done');
+  assert.equal(secondPass.testedCount, 9);
+  assert.deepEqual(visited, allCandidates);
+  assert.equal(new Set(visited).size, allCandidates.length);
+});

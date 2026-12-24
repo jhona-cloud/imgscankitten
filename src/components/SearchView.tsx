@@ -16,6 +16,7 @@ import type {
   WorkerDoneResponse,
   WorkerErrorResponse,
   WorkerMatchResponse,
+  WorkerPausedResponse,
   WorkerProgressResponse,
   WorkerRequestMessage,
 } from '../workers/passphraseWorker';
@@ -88,6 +89,8 @@ export function SearchView({
   const workersRef = useRef<Worker[]>([]);
   const queueRef = useRef<string[]>([]);
   const queueCursorRef = useRef(0);
+  const pendingRemaindersRef = useRef<string[][]>([]);
+  const inFlightBatchesRef = useRef<Map<number, string[]>>(new Map());
   const batchCounterRef = useRef(0);
   const activeWorkersRef = useRef(0);
   const testedRef = useRef(0);
@@ -170,6 +173,8 @@ export function SearchView({
     }
     workersRef.current = [];
     activeWorkersRef.current = 0;
+    inFlightBatchesRef.current.clear();
+    pendingRemaindersRef.current = [];
     if (timerRef.current !== null) {
       window.clearInterval(timerRef.current);
       timerRef.current = null;
@@ -203,24 +208,38 @@ export function SearchView({
 
   const dispatchNextBatch = (worker: Worker) => {
     if (pausedRef.current || stoppedRef.current || !runConfigRef.current) return;
-    const start = queueCursorRef.current;
-    if (start >= queueRef.current.length) {
-      activeWorkersRef.current = Math.max(0, activeWorkersRef.current - 1);
-      if (activeWorkersRef.current === 0 && !stoppedRef.current) {
-        const finalElapsed = accumElapsedRef.current + (performance.now() - startTimeRef.current);
-        setElapsedMs(finalElapsed);
-        setStatus('completed');
-        recordRun('completed', null);
-        terminateAllWorkers();
+    let batch: string[];
+    const remainder = pendingRemaindersRef.current.shift();
+    if (remainder && remainder.length > 0) {
+      batch = remainder;
+    } else {
+      const start = queueCursorRef.current;
+      if (start >= queueRef.current.length) {
+        activeWorkersRef.current = Math.max(0, activeWorkersRef.current - 1);
+        if (
+          activeWorkersRef.current === 0 &&
+          pendingRemaindersRef.current.length === 0 &&
+          inFlightBatchesRef.current.size === 0 &&
+          !stoppedRef.current
+        ) {
+          const finalElapsed = accumElapsedRef.current + (performance.now() - startTimeRef.current);
+          setElapsedMs(finalElapsed);
+          setStatus('completed');
+          recordRun('completed', null);
+          terminateAllWorkers();
+        }
+        return;
       }
-      return;
+      const end = Math.min(start + BATCH_SIZE, queueRef.current.length);
+      queueCursorRef.current = end;
+      batch = queueRef.current.slice(start, end);
     }
-    const end = Math.min(start + BATCH_SIZE, queueRef.current.length);
-    queueCursorRef.current = end;
-    const batch = queueRef.current.slice(start, end);
+
+    const batchId = ++batchCounterRef.current;
+    inFlightBatchesRef.current.set(batchId, batch);
     const req: WorkerRequestMessage = {
       type: 'batch',
-      batchId: ++batchCounterRef.current,
+      batchId,
       mnemonic: runConfigRef.current.mnemonic,
       candidates: batch,
       targets: runConfigRef.current.targets,
@@ -295,7 +314,11 @@ export function SearchView({
 
       worker.onmessage = (
         ev: MessageEvent<
-          WorkerProgressResponse | WorkerMatchResponse | WorkerDoneResponse | WorkerErrorResponse
+          | WorkerProgressResponse
+          | WorkerPausedResponse
+          | WorkerMatchResponse
+          | WorkerDoneResponse
+          | WorkerErrorResponse
         >,
       ) => {
         if (stoppedRef.current) return;
@@ -304,7 +327,18 @@ export function SearchView({
           testedRef.current += data.testedInBatch;
           setTestedCount(testedRef.current);
           if (data.sample.length > 0) setRecentSamples(data.sample);
+        } else if (data.type === 'paused') {
+          const batch = inFlightBatchesRef.current.get(data.batchId);
+          inFlightBatchesRef.current.delete(data.batchId);
+          testedRef.current += data.testedInBatch;
+          setTestedCount(testedRef.current);
+          if (data.lastSample.length > 0) setRecentSamples(data.lastSample);
+          if (batch && data.nextOffset < batch.length) {
+            pendingRemaindersRef.current.push(batch.slice(data.nextOffset));
+          }
+          activeWorkersRef.current = Math.max(0, activeWorkersRef.current - 1);
         } else if (data.type === 'match') {
+          inFlightBatchesRef.current.delete(data.batchId);
           stoppedRef.current = true;
           testedRef.current += data.testedInBatch;
           const finalElapsed = accumElapsedRef.current + (performance.now() - startTimeRef.current);
@@ -324,10 +358,15 @@ export function SearchView({
           recordRun('matched', data.passphrase);
           terminateAllWorkers();
         } else if (data.type === 'done') {
+          inFlightBatchesRef.current.delete(data.batchId);
           testedRef.current += data.testedInBatch;
           setTestedCount(testedRef.current);
           if (data.lastSample.length > 0) setRecentSamples(data.lastSample);
-          dispatchNextBatch(worker);
+          if (!pausedRef.current) {
+            dispatchNextBatch(worker);
+          } else {
+            activeWorkersRef.current = Math.max(0, activeWorkersRef.current - 1);
+          }
         } else if (data.type === 'error') {
           stoppedRef.current = true;
           setErrorMsg(data.message);
@@ -355,10 +394,19 @@ export function SearchView({
       accumElapsedRef.current += performance.now() - startTimeRef.current;
       setElapsedMs(accumElapsedRef.current);
       setStatus('paused');
+      // Promptly signal every active worker to halt after its current in-flight candidate.
+      for (const w of workersRef.current) {
+        try {
+          w.postMessage({ type: 'pause' });
+        } catch {
+          // Ignore terminated worker
+        }
+      }
     } else if (status === 'paused') {
       pausedRef.current = false;
       startTimeRef.current = performance.now();
       setStatus('running');
+      activeWorkersRef.current = workersRef.current.length;
       for (const w of workersRef.current) {
         dispatchNextBatch(w);
       }
