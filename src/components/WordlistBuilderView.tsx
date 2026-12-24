@@ -1,6 +1,12 @@
 import { useMemo, useState } from 'react';
 import { ArrowRight, Download } from 'lucide-react';
-import { downloadTextFile, generateWordlist, type WordlistBuilderOptions } from '../lib/generators';
+import {
+  downloadTextFile,
+  generateMultiwordCombinations,
+  generateWordlist,
+  type MultiwordGeneratorOptions,
+  type WordlistBuilderOptions,
+} from '../lib/generators';
 
 interface WordlistBuilderViewProps {
   onSendToSearch: (candidates: string[]) => void;
@@ -20,7 +26,8 @@ const DEFAULT_SUFFIXES = `!
 123`;
 
 export function WordlistBuilderView({ onSendToSearch }: WordlistBuilderViewProps) {
-  const [options, setOptions] = useState<WordlistBuilderOptions>({
+  const [mode, setMode] = useState<'affix' | 'multiword'>('multiword');
+  const [affixOptions, setAffixOptions] = useState<WordlistBuilderOptions>({
     baseWordsText: DEFAULT_BASE_WORDS,
     prefixesText: '',
     suffixesText: DEFAULT_SUFFIXES,
@@ -39,11 +46,23 @@ export function WordlistBuilderView({ onSendToSearch }: WordlistBuilderViewProps
     maxResults: 100000,
   });
 
-  const result = useMemo(() => generateWordlist(options), [options]);
-  const preview = useMemo(() => result.candidates.slice(0, 60), [result.candidates]);
+  const [multiOptions, setMultiOptions] = useState<MultiwordGeneratorOptions>({
+    wordsText: DEFAULT_BASE_WORDS,
+    minWords: 2,
+    maxWords: 3,
+    separator: ' ',
+    allowWordReuse: false,
+    normalizeNFKD: true,
+    maxResults: 10000,
+  });
+
+  const affixResult = useMemo(() => generateWordlist(affixOptions), [affixOptions]);
+  const multiResult = useMemo(() => generateMultiwordCombinations(multiOptions), [multiOptions]);
+  const activeResult = mode === 'multiword' ? multiResult : affixResult;
+  const preview = useMemo(() => activeResult.candidates.slice(0, 60), [activeResult.candidates]);
 
   const toggleCase = (key: keyof WordlistBuilderOptions['cases']) => {
-    setOptions((prev) => ({
+    setAffixOptions((prev) => ({
       ...prev,
       cases: { ...prev.cases, [key]: !prev.cases[key] },
     }));
@@ -53,162 +72,307 @@ export function WordlistBuilderView({ onSendToSearch }: WordlistBuilderViewProps
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
       {/* Builder Rules */}
       <section className="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-6 space-y-6">
-        <div className="flex items-center justify-between gap-4">
+        <div className="flex items-start justify-between gap-4 flex-wrap">
           <div>
-            <h2 className="text-lg font-semibold tracking-tight text-slate-900">Mutation Rules</h2>
+            <h2 className="text-lg font-semibold tracking-tight text-slate-900">
+              {mode === 'multiword' ? 'Multiword Combinations' : 'Mutation Rules'}
+            </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Combine base words, affixes, case variants, and numeric tails into a deduplicated wordlist.
+              {mode === 'multiword'
+                ? 'Generate deduplicated 2-word and 3-word phrases with exact spacing and a strict cap.'
+                : 'Combine base words, affixes, case variants, and numeric tails into a deduplicated wordlist.'}
             </p>
           </div>
+          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg shrink-0" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'multiword'}
+              onClick={() => setMode('multiword')}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                mode === 'multiword'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Multiword Combos
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'affix'}
+              onClick={() => setMode('affix')}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                mode === 'affix'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Affix Rules
+            </button>
+          </div>
         </div>
 
-        <div className="space-y-4">
-          <div>
-            <label htmlFor="wl-base" className="block text-xs font-medium text-slate-600 mb-1.5">
-              Base Words (one per line)
-            </label>
-            <textarea
-              id="wl-base"
-              rows={5}
-              value={options.baseWordsText}
-              onChange={(e) => setOptions((prev) => ({ ...prev, baseWordsText: e.target.value }))}
-              spellCheck={false}
-              className="w-full px-3.5 py-2.5 text-sm font-mono text-slate-900 bg-white border border-slate-200 rounded-lg focus:border-[#C2410C] focus:outline-none"
-            />
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        {mode === 'multiword' ? (
+          <div className="space-y-4">
             <div>
-              <label htmlFor="wl-pre" className="block text-xs font-medium text-slate-600 mb-1.5">
-                Optional Prefixes (one per line)
+              <label htmlFor="mw-words" className="block text-xs font-medium text-slate-600 mb-1.5">
+                Words to combine (one per line · {multiResult.uniqueWordCount} unique)
               </label>
               <textarea
-                id="wl-pre"
-                rows={4}
-                value={options.prefixesText}
-                onChange={(e) => setOptions((prev) => ({ ...prev, prefixesText: e.target.value }))}
-                placeholder={'the\nmy\ncute'}
+                id="mw-words"
+                rows={6}
+                value={multiOptions.wordsText}
+                onChange={(e) => setMultiOptions((prev) => ({ ...prev, wordsText: e.target.value }))}
                 spellCheck={false}
                 className="w-full px-3.5 py-2.5 text-sm font-mono text-slate-900 bg-white border border-slate-200 rounded-lg focus:border-[#C2410C] focus:outline-none"
               />
             </div>
 
-            <div>
-              <label htmlFor="wl-suf" className="block text-xs font-medium text-slate-600 mb-1.5">
-                Optional Suffixes (one per line)
-              </label>
-              <textarea
-                id="wl-suf"
-                rows={4}
-                value={options.suffixesText}
-                onChange={(e) => setOptions((prev) => ({ ...prev, suffixesText: e.target.value }))}
-                placeholder={'!\n2019\n123'}
-                spellCheck={false}
-                className="w-full px-3.5 py-2.5 text-sm font-mono text-slate-900 bg-white border border-slate-200 rounded-lg focus:border-[#C2410C] focus:outline-none"
-              />
-            </div>
-          </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label htmlFor="mw-length" className="block text-xs font-medium text-slate-600 mb-1.5">
+                  Combination length
+                </label>
+                <select
+                  id="mw-length"
+                  value={`${multiOptions.minWords}-${multiOptions.maxWords}`}
+                  onChange={(e) => {
+                    const [minV, maxV] = e.target.value.split('-').map(Number) as [2 | 3, 2 | 3];
+                    setMultiOptions((prev) => ({ ...prev, minWords: minV, maxWords: maxV }));
+                  }}
+                  className="w-full h-9 px-2.5 text-xs font-medium bg-white border border-slate-200 rounded-lg text-slate-900 focus:border-[#C2410C] focus:outline-none"
+                >
+                  <option value="2-2">2-word combinations only</option>
+                  <option value="3-3">3-word combinations only</option>
+                  <option value="2-3">2-word and 3-word combinations</option>
+                </select>
+              </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
-            <div>
-              <label htmlFor="wl-sep" className="block text-xs font-medium text-slate-600 mb-1.5">
-                Join Separator
-              </label>
-              <select
-                id="wl-sep"
-                value={options.separator}
-                onChange={(e) => setOptions((prev) => ({ ...prev, separator: e.target.value }))}
-                className="w-full h-9 px-2.5 text-xs font-medium bg-white border border-slate-200 rounded-lg text-slate-900 focus:border-[#C2410C] focus:outline-none"
-              >
-                <option value="">None (concatenate)</option>
-                <option value=" ">Space (&quot; &quot;)</option>
-                <option value="-">Hyphen (-)</option>
-                <option value="_">Underscore (_)</option>
-                <option value=".">Period (.)</option>
-              </select>
-            </div>
-
-            <div>
-              <span className="block text-xs font-medium text-slate-600 mb-1.5">Case Variants</span>
-              <div className="flex flex-wrap gap-x-4 gap-y-2 pt-1.5 text-xs text-slate-700">
-                {(
-                  [
-                    ['original', 'Original'],
-                    ['lower', 'lower'],
-                    ['title', 'Title'],
-                    ['upper', 'UPPER'],
-                    ['leet', 'l33t'],
-                  ] as const
-                ).map(([key, label]) => (
-                  <label key={key} className="inline-flex items-center gap-1.5 cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={options.cases[key]}
-                      onChange={() => toggleCase(key)}
-                      className="rounded border-slate-300 accent-[#C2410C]"
-                    />
-                    <span>{label}</span>
-                  </label>
-                ))}
+              <div>
+                <label htmlFor="mw-limit" className="block text-xs font-medium text-slate-600 mb-1.5">
+                  Candidate limit (max 200,000)
+                </label>
+                <input
+                  id="mw-limit"
+                  type="number"
+                  min={1}
+                  max={200000}
+                  value={multiOptions.maxResults}
+                  onChange={(e) =>
+                    setMultiOptions((prev) => ({
+                      ...prev,
+                      maxResults: Math.max(1, Math.min(200000, Number(e.target.value) || 1)),
+                    }))
+                  }
+                  className="w-full h-9 px-2.5 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-lg text-slate-900 focus:border-[#C2410C] focus:outline-none"
+                />
               </div>
             </div>
-          </div>
 
-          <div className="border-t border-slate-200 pt-4 space-y-3">
-            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer select-none">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label htmlFor="mw-sep-preset" className="block text-xs font-medium text-slate-600 mb-1.5">
+                  Spacing preset
+                </label>
+                <select
+                  id="mw-sep-preset"
+                  value={[' ', '  ', '', '-', '_', '.'].includes(multiOptions.separator) ? multiOptions.separator : 'custom'}
+                  onChange={(e) => {
+                    if (e.target.value !== 'custom') {
+                      setMultiOptions((prev) => ({ ...prev, separator: e.target.value }));
+                    }
+                  }}
+                  className="w-full h-9 px-2.5 text-xs font-medium bg-white border border-slate-200 rounded-lg text-slate-900 focus:border-[#C2410C] focus:outline-none"
+                >
+                  <option value=" ">Single space (&quot; &quot;)</option>
+                  <option value="  ">Double space (&quot;  &quot;)</option>
+                  <option value="">No space (&quot;&quot;)</option>
+                  <option value="-">Hyphen (-)</option>
+                  <option value="_">Underscore (_)</option>
+                  <option value=".">Period (.)</option>
+                  <option value="custom">Custom exact spacing</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="mw-sep-exact" className="block text-xs font-medium text-slate-600 mb-1.5">
+                  Exact separator (preserved verbatim)
+                </label>
+                <input
+                  id="mw-sep-exact"
+                  type="text"
+                  value={multiOptions.separator}
+                  onChange={(e) => setMultiOptions((prev) => ({ ...prev, separator: e.target.value }))}
+                  placeholder="e.g. single space"
+                  className="w-full h-9 px-2.5 text-xs font-mono bg-white border border-slate-200 rounded-lg text-slate-900 focus:border-[#C2410C] focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer select-none pt-1">
               <input
                 type="checkbox"
-                checked={options.useNumericRange}
-                onChange={(e) => setOptions((prev) => ({ ...prev, useNumericRange: e.target.checked }))}
+                checked={multiOptions.allowWordReuse}
+                onChange={(e) => setMultiOptions((prev) => ({ ...prev, allowWordReuse: e.target.checked }))}
                 className="rounded border-slate-300 accent-[#C2410C]"
               />
-              <span>Append numeric range suffix</span>
+              <span>Allow repeating the same word (e.g. kitten kitten)</span>
             </label>
-
-            {options.useNumericRange ? (
-              <div className="grid grid-cols-3 gap-3 items-end">
-                <div>
-                  <label className="block text-xs text-slate-500 mb-1">Start</label>
-                  <input
-                    type="number"
-                    min={0}
-                    max={99999}
-                    value={options.rangeStart}
-                    onChange={(e) =>
-                      setOptions((prev) => ({ ...prev, rangeStart: Math.max(0, Number(e.target.value) || 0) }))
-                    }
-                    className="w-full h-9 px-2.5 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-lg text-slate-900 focus:border-[#C2410C] focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs text-slate-500 mb-1">End</label>
-                  <input
-                    type="number"
-                    min={options.rangeStart}
-                    max={options.rangeStart + 2000}
-                    value={options.rangeEnd}
-                    onChange={(e) =>
-                      setOptions((prev) => ({
-                        ...prev,
-                        rangeEnd: Math.max(prev.rangeStart, Number(e.target.value) || 0),
-                      }))
-                    }
-                    className="w-full h-9 px-2.5 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-lg text-slate-900 focus:border-[#C2410C] focus:outline-none"
-                  />
-                </div>
-                <label className="inline-flex items-center gap-1.5 h-9 text-xs text-slate-700 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={options.zeroPad}
-                    onChange={(e) => setOptions((prev) => ({ ...prev, zeroPad: e.target.checked }))}
-                    className="rounded border-slate-300 accent-[#C2410C]"
-                  />
-                  <span>Zero-pad</span>
-                </label>
-              </div>
-            ) : null}
           </div>
-        </div>
+        ) : (
+          <div className="space-y-4">
+            <div>
+              <label htmlFor="wl-base" className="block text-xs font-medium text-slate-600 mb-1.5">
+                Base Words (one per line)
+              </label>
+              <textarea
+                id="wl-base"
+                rows={5}
+                value={affixOptions.baseWordsText}
+                onChange={(e) => setAffixOptions((prev) => ({ ...prev, baseWordsText: e.target.value }))}
+                spellCheck={false}
+                className="w-full px-3.5 py-2.5 text-sm font-mono text-slate-900 bg-white border border-slate-200 rounded-lg focus:border-[#C2410C] focus:outline-none"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label htmlFor="wl-pre" className="block text-xs font-medium text-slate-600 mb-1.5">
+                  Optional Prefixes (one per line)
+                </label>
+                <textarea
+                  id="wl-pre"
+                  rows={4}
+                  value={affixOptions.prefixesText}
+                  onChange={(e) => setAffixOptions((prev) => ({ ...prev, prefixesText: e.target.value }))}
+                  placeholder={'the\nmy\ncute'}
+                  spellCheck={false}
+                  className="w-full px-3.5 py-2.5 text-sm font-mono text-slate-900 bg-white border border-slate-200 rounded-lg focus:border-[#C2410C] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="wl-suf" className="block text-xs font-medium text-slate-600 mb-1.5">
+                  Optional Suffixes (one per line)
+                </label>
+                <textarea
+                  id="wl-suf"
+                  rows={4}
+                  value={affixOptions.suffixesText}
+                  onChange={(e) => setAffixOptions((prev) => ({ ...prev, suffixesText: e.target.value }))}
+                  placeholder={'!\n2019\n123'}
+                  spellCheck={false}
+                  className="w-full px-3.5 py-2.5 text-sm font-mono text-slate-900 bg-white border border-slate-200 rounded-lg focus:border-[#C2410C] focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
+              <div>
+                <label htmlFor="wl-sep" className="block text-xs font-medium text-slate-600 mb-1.5">
+                  Join Separator
+                </label>
+                <select
+                  id="wl-sep"
+                  value={affixOptions.separator}
+                  onChange={(e) => setAffixOptions((prev) => ({ ...prev, separator: e.target.value }))}
+                  className="w-full h-9 px-2.5 text-xs font-medium bg-white border border-slate-200 rounded-lg text-slate-900 focus:border-[#C2410C] focus:outline-none"
+                >
+                  <option value="">None (concatenate)</option>
+                  <option value=" ">Space (&quot; &quot;)</option>
+                  <option value="-">Hyphen (-)</option>
+                  <option value="_">Underscore (_)</option>
+                  <option value=".">Period (.)</option>
+                </select>
+              </div>
+
+              <div>
+                <span className="block text-xs font-medium text-slate-600 mb-1.5">Case Variants</span>
+                <div className="flex flex-wrap gap-x-4 gap-y-2 pt-1.5 text-xs text-slate-700">
+                  {(
+                    [
+                      ['original', 'Original'],
+                      ['lower', 'lower'],
+                      ['title', 'Title'],
+                      ['upper', 'UPPER'],
+                      ['leet', 'l33t'],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <label key={key} className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={affixOptions.cases[key]}
+                        onChange={() => toggleCase(key)}
+                        className="rounded border-slate-300 accent-[#C2410C]"
+                      />
+                      <span>{label}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="border-t border-slate-200 pt-4 space-y-3">
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={affixOptions.useNumericRange}
+                  onChange={(e) =>
+                    setAffixOptions((prev) => ({ ...prev, useNumericRange: e.target.checked }))
+                  }
+                  className="rounded border-slate-300 accent-[#C2410C]"
+                />
+                <span>Append numeric range suffix</span>
+              </label>
+
+              {affixOptions.useNumericRange ? (
+                <div className="grid grid-cols-3 gap-3 items-end">
+                  <div>
+                    <label className="block text-xs text-slate-500 mb-1">Start</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={99999}
+                      value={affixOptions.rangeStart}
+                      onChange={(e) =>
+                        setAffixOptions((prev) => ({
+                          ...prev,
+                          rangeStart: Math.max(0, Number(e.target.value) || 0),
+                        }))
+                      }
+                      className="w-full h-9 px-2.5 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-lg text-slate-900 focus:border-[#C2410C] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-slate-500 mb-1">End</label>
+                    <input
+                      type="number"
+                      min={affixOptions.rangeStart}
+                      max={affixOptions.rangeStart + 2000}
+                      value={affixOptions.rangeEnd}
+                      onChange={(e) =>
+                        setAffixOptions((prev) => ({
+                          ...prev,
+                          rangeEnd: Math.max(prev.rangeStart, Number(e.target.value) || 0),
+                        }))
+                      }
+                      className="w-full h-9 px-2.5 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-lg text-slate-900 focus:border-[#C2410C] focus:outline-none"
+                    />
+                  </div>
+                  <label className="inline-flex items-center gap-1.5 h-9 text-xs text-slate-700 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={affixOptions.zeroPad}
+                      onChange={(e) => setAffixOptions((prev) => ({ ...prev, zeroPad: e.target.checked }))}
+                      className="rounded border-slate-300 accent-[#C2410C]"
+                    />
+                    <span>Zero-pad</span>
+                  </label>
+                </div>
+              ) : null}
+            </div>
+          </div>
+        )}
       </section>
 
       {/* Output Preview */}
@@ -217,15 +381,17 @@ export function WordlistBuilderView({ onSendToSearch }: WordlistBuilderViewProps
           <div>
             <h2 className="text-lg font-semibold tracking-tight text-slate-900">Generated Candidates</h2>
             <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-              {result.candidates.length.toLocaleString()} unique passphrases
-              {result.truncated ? ` (capped at 100,000 of ${result.estimatedTotal.toLocaleString()})` : ''}
+              {activeResult.candidates.length.toLocaleString()} unique passphrases
+              {activeResult.truncated
+                ? ` (capped from ${activeResult.estimatedTotal.toLocaleString()})`
+                : ''}
             </p>
           </div>
           <div className="flex items-center gap-2">
             <button
               type="button"
-              disabled={result.candidates.length === 0}
-              onClick={() => downloadTextFile('bitimage-wordlist.txt', result.candidates.join('\n'))}
+              disabled={activeResult.candidates.length === 0}
+              onClick={() => downloadTextFile('bitimage-wordlist.txt', activeResult.candidates.join('\n'))}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" aria-hidden="true" />
@@ -233,8 +399,8 @@ export function WordlistBuilderView({ onSendToSearch }: WordlistBuilderViewProps
             </button>
             <button
               type="button"
-              disabled={result.candidates.length === 0}
-              onClick={() => onSendToSearch(result.candidates)}
+              disabled={activeResult.candidates.length === 0}
+              onClick={() => onSendToSearch(activeResult.candidates)}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#C2410C] rounded-lg hover:bg-[#9A3412] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               Send to Search
@@ -245,7 +411,7 @@ export function WordlistBuilderView({ onSendToSearch }: WordlistBuilderViewProps
 
         {preview.length === 0 ? (
           <div className="border-t border-slate-200 pt-10 pb-8 text-center text-sm text-slate-500">
-            Add at least one base word to preview generated candidates.
+            Add at least one word to preview generated candidates.
           </div>
         ) : (
           <div className="border border-slate-200 rounded-lg bg-slate-50/70 p-4 max-h-[420px] overflow-y-auto">
@@ -255,13 +421,13 @@ export function WordlistBuilderView({ onSendToSearch }: WordlistBuilderViewProps
                   <span className="text-slate-400 text-[11px] tabular-nums w-5 text-right shrink-0">
                     {idx + 1}
                   </span>
-                  <span className="truncate">{item}</span>
+                  <span className="truncate whitespace-pre">{item}</span>
                 </li>
               ))}
             </ul>
-            {result.candidates.length > preview.length ? (
+            {activeResult.candidates.length > preview.length ? (
               <p className="text-xs text-slate-500 mt-4 pt-3 border-t border-slate-200 tabular-nums">
-                Showing first {preview.length} of {result.candidates.length.toLocaleString()} candidates. Export or
+                Showing first {preview.length} of {activeResult.candidates.length.toLocaleString()} candidates. Export or
                 send to search to use the full list.
               </p>
             ) : null}

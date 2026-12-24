@@ -31,8 +31,12 @@ function pubkeyToAddress(pubkey: Uint8Array, standard: AddressStandard): string 
   return b58check.encode(concatBytes(new Uint8Array([0x00]), pubHash));
 }
 
-function privateKeyToWif(privateKey: Uint8Array): string {
-  return b58check.encode(concatBytes(new Uint8Array([0x80]), privateKey, new Uint8Array([0x01])));
+function normalizeMnemonicNFKD(raw: string): string {
+  return raw.normalize('NFKD').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function normalizePassphraseNFKD(raw: string): string {
+  return raw.normalize('NFKD');
 }
 
 export interface WorkerRequestMessage {
@@ -44,6 +48,7 @@ export interface WorkerRequestMessage {
   standards: AddressStandard[];
   account: number;
   change: number;
+  startIndex: number;
   addressCount: number;
 }
 
@@ -68,7 +73,6 @@ export interface WorkerMatchResponse {
   path: string;
   address: string;
   publicKeyHex: string;
-  wif: string;
   testedInBatch: number;
 }
 
@@ -96,34 +100,52 @@ self.onmessage = async (event: MessageEvent<WorkerIncoming>) => {
   if (msg.type !== 'batch') return;
   stopped = false;
 
-  const { batchId, mnemonic, candidates, targets, standards, account, change, addressCount } = msg;
+  const {
+    batchId,
+    mnemonic,
+    candidates,
+    targets,
+    standards,
+    account,
+    change,
+    startIndex,
+    addressCount,
+  } = msg;
+
+  const normalizedMnemonic = normalizeMnemonicNFKD(mnemonic);
+  const safeAccount = Math.max(0, Math.floor(account));
+  const safeChange = change === 1 ? 1 : 0;
+  const safeStartIndex = Math.max(0, Math.floor(startIndex));
+  const safeCount = Math.max(1, Math.floor(addressCount));
+
   const targetSet = new Set(targets.map((t) => t.trim().toLowerCase()).filter(Boolean));
   const useWebCrypto = typeof globalThis.crypto !== 'undefined' && Boolean(globalThis.crypto.subtle);
 
   let testedInBatch = 0;
   let lastReported = 0;
-  let recent: string[] = [];
+  const recent: string[] = [];
 
   try {
     for (let i = 0; i < candidates.length; i++) {
       if (stopped) return;
       const passphrase = candidates[i];
-      const normalizedPass = passphrase.normalize('NFKD');
+      const normalizedPass = normalizePassphraseNFKD(passphrase);
 
       const seedBytes = useWebCrypto
-        ? await mnemonicToSeedWebcrypto(mnemonic, normalizedPass)
-        : mnemonicToSeedSync(mnemonic, normalizedPass);
+        ? await mnemonicToSeedWebcrypto(normalizedMnemonic, normalizedPass)
+        : mnemonicToSeedSync(normalizedMnemonic, normalizedPass);
 
       const root = HDKey.fromMasterSeed(seedBytes);
 
       for (let s = 0; s < standards.length; s++) {
         const std = standards[s];
         const purpose = PURPOSE_MAP[std];
-        const acctNode = root.derive(`m/${purpose}'/0'/${account}'/${change}`);
+        const acctNode = root.derive(`m/${purpose}'/0'/${safeAccount}'/${safeChange}`);
 
-        for (let idx = 0; idx < addressCount; idx++) {
+        for (let offset = 0; offset < safeCount; offset++) {
+          const idx = safeStartIndex + offset;
           const child = acctNode.deriveChild(idx);
-          if (!child.publicKey || !child.privateKey) continue;
+          if (!child.publicKey) continue;
           const address = pubkeyToAddress(child.publicKey, std);
           if (targetSet.has(address.toLowerCase())) {
             testedInBatch++;
@@ -132,10 +154,9 @@ self.onmessage = async (event: MessageEvent<WorkerIncoming>) => {
               batchId,
               passphrase,
               standard: std,
-              path: `m/${purpose}'/0'/${account}'/${change}/${idx}`,
+              path: `m/${purpose}'/0'/${safeAccount}'/${safeChange}/${idx}`,
               address,
               publicKeyHex: bytesToHex(child.publicKey),
-              wif: privateKeyToWif(child.privateKey),
               testedInBatch,
             };
             self.postMessage(matchPayload);

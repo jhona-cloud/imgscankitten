@@ -85,7 +85,6 @@ export function DeriveView({
 
   const [passphrase, setPassphrase] = useState('');
   const [showPassphrase, setShowPassphrase] = useState(false);
-  const [revealedWifs, setRevealedWifs] = useState<Record<string, boolean>>({});
   const [seedHex, setSeedHex] = useState<string>('');
   const [addresses, setAddresses] = useState<DerivedAddress[]>([]);
   const [baseAddressNoPass, setBaseAddressNoPass] = useState<string>('');
@@ -132,7 +131,7 @@ export function DeriveView({
     };
   }, [validation.isValid, validation.normalized]);
 
-  // Compute derived addresses for the active passphrase
+  // Compute derived public addresses for the active passphrase
   useEffect(() => {
     let cancelled = false;
     if (!validation.isValid) {
@@ -186,10 +185,6 @@ export function DeriveView({
     primaryAddress &&
     primaryAddress.address.toLowerCase() === PUZZLE_CONSTANTS.targetAddress.toLowerCase();
   const matchesCustomTarget = addresses.some((a) => a.isMatch);
-
-  const toggleWif = (path: string) => {
-    setRevealedWifs((prev) => ({ ...prev, [path]: !prev[path] }));
-  };
 
   return (
     <div className="space-y-6 max-w-[920px]">
@@ -393,7 +388,7 @@ export function DeriveView({
               {validation.isValid ? (
                 <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
                   <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
-                  Valid {validation.wordCount}-word phrase
+                  Valid {validation.wordCount}-word phrase (NFKD normalized)
                 </span>
               ) : (
                 <span className="text-xs text-slate-500">{validation.error}</span>
@@ -421,8 +416,9 @@ export function DeriveView({
         <div>
           <h2 className="text-base font-semibold text-slate-900">2. Try a secret passphrase</h2>
           <p className="text-xs text-slate-500 mt-1">
-            Leave it blank to see the base image address, or type any guess to test if it unlocks{' '}
-            <span className="font-mono text-slate-700">{PUZZLE_CONSTANTS.targetAddress.slice(0, 12)}…</span>.
+            Leave it blank to verify the base image address, or type a guess to test against{' '}
+            <span className="font-mono text-slate-700">{PUZZLE_CONSTANTS.targetAddress.slice(0, 12)}…</span> (BIP-84
+            primary).
           </p>
         </div>
 
@@ -458,7 +454,8 @@ export function DeriveView({
             <div className="flex items-center justify-between gap-4 flex-wrap">
               <div>
                 <p className="text-xs text-slate-500">
-                  Resulting Bitcoin address ({passphrase === '' ? 'blank passphrase' : 'with your guess'})
+                  Resulting {STANDARD_META[standard].shortLabel} address (
+                  {passphrase === '' ? 'blank passphrase' : 'with your guess'})
                 </p>
                 <div className="flex items-center gap-2 mt-1">
                   <p className="font-mono text-sm sm:text-base font-semibold text-slate-900 break-all">
@@ -475,23 +472,33 @@ export function DeriveView({
                   <CheckCircle2 className="w-5 h-5 shrink-0" aria-hidden="true" />
                   <span>
                     {matchesPrize
-                      ? 'Match found! This passphrase unlocks the 0.01 BTC prize address.'
-                      : 'Match found! Your target address was unlocked.'}
+                      ? 'Match found! This passphrase reproduces the 0.01 BTC prize address.'
+                      : 'Match found! Your target address was reproduced.'}
                   </span>
                 </div>
                 {(() => {
                   const matchedRow = addresses.find((a) => a.isMatch) ?? primaryAddress;
-                  const wifShown = Boolean(revealedWifs[matchedRow.path]);
                   return (
                     <div className="bg-emerald-50/70 border border-emerald-200 rounded-lg p-4 space-y-3 text-xs">
                       <div className="flex items-start justify-between gap-3">
                         <div className="min-w-0">
-                          <p className="text-emerald-900 font-medium">Winning Passphrase</p>
+                          <p className="text-emerald-900 font-medium">Matching Passphrase</p>
                           <p className="font-mono text-sm font-semibold text-slate-900 break-all mt-0.5">
                             {passphrase === '' ? '(blank)' : passphrase}
                           </p>
                         </div>
                         <CopyButton value={passphrase} label="Copy" />
+                      </div>
+                      <div className="border-t border-emerald-200/80 pt-3 flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="text-emerald-900 font-medium">
+                            Derived Address · {STANDARD_META[matchedRow.standard].shortLabel} ({matchedRow.path})
+                          </p>
+                          <p className="font-mono text-xs text-slate-900 break-all mt-0.5">
+                            {matchedRow.address}
+                          </p>
+                        </div>
+                        <CopyButton value={matchedRow.address} label="Copy" />
                       </div>
                       <div className="border-t border-emerald-200/80 pt-3 flex items-start justify-between gap-3">
                         <div className="min-w-0">
@@ -502,29 +509,9 @@ export function DeriveView({
                         </div>
                         <CopyButton value={validation.normalized} label="Copy" />
                       </div>
-                      <div className="border-t border-emerald-200/80 pt-3 flex items-start justify-between gap-3">
-                        <div className="min-w-0">
-                          <p className="text-emerald-900 font-medium">
-                            Private Key (WIF) · {matchedRow.path}
-                          </p>
-                          <p className="font-mono text-xs text-slate-900 break-all mt-0.5">
-                            {wifShown
-                              ? matchedRow.wif
-                              : '••••••••••••••••••••••••••••••••••••••••••••••••••••'}
-                          </p>
-                        </div>
-                        <div className="flex items-center gap-2.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => toggleWif(matchedRow.path)}
-                            className="inline-flex items-center gap-1 text-xs font-medium text-emerald-900 hover:text-slate-900 cursor-pointer"
-                          >
-                            {wifShown ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                            {wifShown ? 'Hide' : 'Reveal'}
-                          </button>
-                          {wifShown ? <CopyButton value={matchedRow.wif} label="Copy" /> : null}
-                        </div>
-                      </div>
+                      <p className="text-[11px] text-emerald-900/80 border-t border-emerald-200/80 pt-2">
+                        For safety, private keys and WIF strings are never displayed, stored, or logged by this tool.
+                      </p>
                     </div>
                   );
                 })()}
@@ -570,7 +557,7 @@ export function DeriveView({
           className="w-full px-6 py-4 flex items-center justify-between text-left hover:bg-slate-50/70 transition-colors cursor-pointer"
         >
           <span className="text-sm font-medium text-slate-700">
-            Advanced details (more addresses, private keys &amp; custom target)
+            Advanced details (more public addresses &amp; derivation path)
           </span>
           {showMoreAddresses ? (
             <ChevronUp className="w-4 h-4 text-slate-400" aria-hidden="true" />
@@ -584,7 +571,7 @@ export function DeriveView({
             {validation.isValid ? (
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-slate-600">24-word recovery phrase</span>
+                  <span className="text-xs font-medium text-slate-600">24-word recovery phrase (NFKD)</span>
                   <CopyButton value={validation.normalized} label="Copy phrase" />
                 </div>
                 <p className="font-mono text-xs text-slate-800 bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2.5 leading-relaxed">
@@ -612,7 +599,7 @@ export function DeriveView({
                     onChange={(e) => onStandardChange(e.target.value as AddressStandard)}
                     className="w-full h-9 px-2 text-xs bg-white border border-slate-200 rounded-lg text-slate-900 focus:border-[#C2410C] focus:outline-none"
                   >
-                    <option value="bip84">BIP-84</option>
+                    <option value="bip84">BIP-84 (Primary)</option>
                     <option value="bip49">BIP-49</option>
                     <option value="bip44">BIP-44</option>
                   </select>
@@ -646,7 +633,7 @@ export function DeriveView({
             {seedHex ? (
               <div>
                 <div className="flex items-center justify-between mb-1">
-                  <span className="text-xs font-medium text-slate-600">Master Seed (Hex)</span>
+                  <span className="text-xs font-medium text-slate-600">Master Seed (Hex · 64 bytes)</span>
                   <CopyButton value={seedHex} label="Copy" />
                 </div>
                 <p className="font-mono text-[11px] text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 break-all tabular-nums">
@@ -660,44 +647,35 @@ export function DeriveView({
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="border-b border-slate-200 bg-slate-50/70 text-[11px] font-semibold text-slate-500">
-                      <th className="py-2 pl-4 pr-3 whitespace-nowrap">Path ({STANDARD_META[standard].shortLabel})</th>
+                      <th className="py-2 pl-4 pr-3 whitespace-nowrap">
+                        Path ({STANDARD_META[standard].shortLabel})
+                      </th>
                       <th className="py-2 px-3 whitespace-nowrap">Address</th>
-                      <th className="py-2 pl-3 pr-4 whitespace-nowrap">Private Key (WIF)</th>
+                      <th className="py-2 pl-3 pr-4 whitespace-nowrap">Compressed Public Key</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-xs">
-                    {addresses.map((row) => {
-                      const shown = Boolean(revealedWifs[row.path]);
-                      return (
-                        <tr key={row.path} className={row.isMatch ? 'bg-emerald-50/60' : ''}>
-                          <td className="py-2.5 pl-4 pr-3 font-mono text-slate-600 whitespace-nowrap tabular-nums">
-                            {row.path}
-                          </td>
-                          <td className="py-2.5 px-3">
-                            <div className="flex items-center gap-2">
-                              <span className="font-mono text-slate-900 break-all">{row.address}</span>
-                              <CopyButton value={row.address} />
-                            </div>
-                          </td>
-                          <td className="py-2.5 pl-3 pr-4 whitespace-nowrap">
-                            <div className="flex items-center gap-2">
-                              <span className="font-mono text-slate-600">
-                                {shown ? `${row.wif.slice(0, 10)}…${row.wif.slice(-6)}` : '••••••••'}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => toggleWif(row.path)}
-                                className="text-slate-400 hover:text-slate-700 cursor-pointer"
-                                aria-label={shown ? 'Hide WIF' : 'Reveal WIF'}
-                              >
-                                {shown ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                              </button>
-                              {shown ? <CopyButton value={row.wif} /> : null}
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
+                    {addresses.map((row) => (
+                      <tr key={row.path} className={row.isMatch ? 'bg-emerald-50/60' : ''}>
+                        <td className="py-2.5 pl-4 pr-3 font-mono text-slate-600 whitespace-nowrap tabular-nums">
+                          {row.path}
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono text-slate-900 break-all">{row.address}</span>
+                            <CopyButton value={row.address} />
+                          </div>
+                        </td>
+                        <td className="py-2.5 pl-3 pr-4 whitespace-nowrap">
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono text-slate-600 tabular-nums">
+                              {row.publicKeyHex.slice(0, 12)}…{row.publicKeyHex.slice(-8)}
+                            </span>
+                            <CopyButton value={row.publicKeyHex} title="Copy public key" />
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
               </div>

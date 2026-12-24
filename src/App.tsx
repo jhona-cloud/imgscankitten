@@ -244,6 +244,7 @@ export default function App() {
             defaultStandard={standard}
             account={account}
             changeIndex={changeIndex}
+            defaultStartIndex={startIndex}
             candidateListText={candidateListText}
             onCandidateListTextChange={setCandidateListText}
             history={history}
@@ -262,6 +263,7 @@ export default function App() {
             standard={standard}
             account={account}
             changeIndex={changeIndex}
+            startIndex={startIndex}
             addressCount={addressCount}
           />
         ) : null}

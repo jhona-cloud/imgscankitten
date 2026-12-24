@@ -4,8 +4,6 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
-  Eye,
-  EyeOff,
   Pause,
   Play,
   Square,
@@ -30,6 +28,7 @@ interface SearchViewProps {
   defaultStandard: AddressStandard;
   account: number;
   changeIndex: number;
+  defaultStartIndex: number;
   candidateListText: string;
   onCandidateListTextChange: (value: string) => void;
   history: SearchSessionRecord[];
@@ -49,6 +48,7 @@ export function SearchView({
   defaultStandard,
   account,
   changeIndex,
+  defaultStartIndex,
   candidateListText,
   onCandidateListTextChange,
   history,
@@ -63,6 +63,9 @@ export function SearchView({
 
   const [workerCount, setWorkerCount] = useState(Math.min(4, maxThreads));
   const [selectedStandards, setSelectedStandards] = useState<AddressStandard[]>([defaultStandard]);
+  const [searchAccount, setSearchAccount] = useState(account);
+  const [searchChange, setSearchChange] = useState(changeIndex);
+  const [searchStartIndex, setSearchStartIndex] = useState(defaultStartIndex);
   const [checkCount, setCheckCount] = useState(1);
   const [showAdvanced, setShowAdvanced] = useState(false);
 
@@ -79,7 +82,6 @@ export function SearchView({
   const [elapsedMs, setElapsedMs] = useState(0);
   const [recentSamples, setRecentSamples] = useState<string[]>([]);
   const [match, setMatch] = useState<MatchResult | null>(null);
-  const [revealWif, setRevealWif] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -101,6 +103,7 @@ export function SearchView({
     standards: AddressStandard[];
     account: number;
     change: number;
+    startIndex: number;
     addressCount: number;
   } | null>(null);
 
@@ -224,6 +227,7 @@ export function SearchView({
       standards: runConfigRef.current.standards,
       account: runConfigRef.current.account,
       change: runConfigRef.current.change,
+      startIndex: runConfigRef.current.startIndex,
       addressCount: runConfigRef.current.addressCount,
     };
     worker.postMessage(req);
@@ -262,13 +266,13 @@ export function SearchView({
       mnemonic: validation.normalized,
       targets: targetLines,
       standards: selectedStandards,
-      account,
-      change: changeIndex,
-      addressCount: checkCount,
+      account: Math.max(0, Math.floor(searchAccount)),
+      change: searchChange === 1 ? 1 : 0,
+      startIndex: Math.max(0, Math.floor(searchStartIndex)),
+      addressCount: Math.max(1, Math.min(50, Math.floor(checkCount))),
     };
 
     setMatch(null);
-    setRevealWif(false);
     setRecentSamples([]);
     setTestedCount(0);
     setTotalCount(preparedCandidates.length);
@@ -312,7 +316,6 @@ export function SearchView({
             path: data.path,
             address: data.address,
             publicKeyHex: data.publicKeyHex,
-            wif: data.wif,
             testedCount: testedRef.current,
             elapsedMs: finalElapsed,
             foundAt: new Date().toISOString(),
@@ -419,7 +422,8 @@ export function SearchView({
               1. Enter passphrase guesses (one per line)
             </h2>
             <p className="text-xs text-slate-500 mt-1 tabular-nums">
-              {preparedCandidates.length.toLocaleString()} guesses ready to test against{' '}
+              {preparedCandidates.length.toLocaleString()} guesses ready · indexes{' '}
+              {searchStartIndex}–{searchStartIndex + checkCount - 1} ·{' '}
               <span className="font-mono text-slate-700">
                 {targetLines[0] ? `${targetLines[0].slice(0, 12)}…` : 'target'}
               </span>
@@ -608,21 +612,52 @@ export function SearchView({
                   className="w-full px-2.5 py-1.5 font-mono bg-white border border-slate-200 rounded-lg"
                 />
               </div>
-              <div>
-                <span className="block font-medium text-slate-600 mb-1.5">Address Formats</span>
-                <div className="space-y-1">
-                  {(['bip84', 'bip49', 'bip44'] as AddressStandard[]).map((std) => (
-                    <label key={std} className="flex items-center gap-2 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        disabled={isActive}
-                        checked={selectedStandards.includes(std)}
-                        onChange={() => toggleStandard(std)}
-                        className="accent-[#C2410C]"
-                      />
-                      <span>{STANDARD_META[std].shortLabel}</span>
-                    </label>
-                  ))}
+              <div className="space-y-2.5">
+                <div>
+                  <span className="block font-medium text-slate-600 mb-1.5">Address Formats</span>
+                  <div className="space-y-1">
+                    {(['bip84', 'bip49', 'bip44'] as AddressStandard[]).map((std) => (
+                      <label key={std} className="flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          disabled={isActive}
+                          checked={selectedStandards.includes(std)}
+                          onChange={() => toggleStandard(std)}
+                          className="accent-[#C2410C]"
+                        />
+                        <span>
+                          {STANDARD_META[std].shortLabel}
+                          {std === 'bip84' ? ' (Primary)' : ''}
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block font-medium text-slate-600 mb-1">Account</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={999}
+                      disabled={isActive}
+                      value={searchAccount}
+                      onChange={(e) => setSearchAccount(Math.max(0, Number(e.target.value) || 0))}
+                      className="w-full h-8 px-2 font-mono tabular-nums bg-white border border-slate-200 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-600 mb-1">Change</label>
+                    <select
+                      disabled={isActive}
+                      value={searchChange}
+                      onChange={(e) => setSearchChange(Number(e.target.value))}
+                      className="w-full h-8 px-2 font-mono bg-white border border-slate-200 rounded-lg"
+                    >
+                      <option value={0}>0 (ext)</option>
+                      <option value={1}>1 (int)</option>
+                    </select>
+                  </div>
                 </div>
               </div>
               <div className="space-y-2.5">
@@ -641,18 +676,33 @@ export function SearchView({
                     className="w-full accent-[#C2410C]"
                   />
                 </div>
-                <div>
-                  <label className="block font-medium text-slate-600 mb-1">Indexes to check</label>
-                  <select
-                    disabled={isActive}
-                    value={checkCount}
-                    onChange={(e) => setCheckCount(Number(e.target.value))}
-                    className="w-full h-8 px-2 bg-white border border-slate-200 rounded-lg"
-                  >
-                    <option value={1}>Index 0 only (fastest)</option>
-                    <option value={3}>Indexes 0–2</option>
-                    <option value={5}>Indexes 0–4</option>
-                  </select>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block font-medium text-slate-600 mb-1">Start index</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={99999}
+                      disabled={isActive}
+                      value={searchStartIndex}
+                      onChange={(e) => setSearchStartIndex(Math.max(0, Number(e.target.value) || 0))}
+                      className="w-full h-8 px-2 font-mono tabular-nums bg-white border border-slate-200 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-600 mb-1">Count</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={50}
+                      disabled={isActive}
+                      value={checkCount}
+                      onChange={(e) =>
+                        setCheckCount(Math.max(1, Math.min(50, Number(e.target.value) || 1)))
+                      }
+                      className="w-full h-8 px-2 font-mono tabular-nums bg-white border border-slate-200 rounded-lg"
+                    />
+                  </div>
                 </div>
               </div>
             </div>
@@ -672,7 +722,8 @@ export function SearchView({
           <div>
             <p className="text-xs text-slate-500">Speed</p>
             <p className="text-xl font-semibold text-slate-900 mt-1 tabular-nums">
-              {speed > 0 ? speed.toFixed(1) : '0.0'} <span className="text-xs font-normal text-slate-500">/ sec</span>
+              {speed > 0 ? speed.toFixed(1) : '0.0'}{' '}
+              <span className="text-xs font-normal text-slate-500">/ sec</span>
             </p>
           </div>
           <div>
@@ -727,6 +778,15 @@ export function SearchView({
               </div>
               <div className="border-t border-emerald-200/80 pt-3 flex items-start justify-between gap-4">
                 <div className="min-w-0">
+                  <p className="text-emerald-900 font-medium">
+                    Matched Address · {STANDARD_META[match.standard].shortLabel} ({match.path})
+                  </p>
+                  <p className="font-mono text-xs text-slate-900 break-all mt-0.5">{match.address}</p>
+                </div>
+                <CopyButton value={match.address} label="Copy" />
+              </div>
+              <div className="border-t border-emerald-200/80 pt-3 flex items-start justify-between gap-4">
+                <div className="min-w-0">
                   <p className="text-emerald-900 font-medium">24-Word Mnemonic Phrase</p>
                   <p className="font-mono text-xs text-slate-900 break-words leading-relaxed mt-0.5">
                     {validation.normalized}
@@ -734,27 +794,9 @@ export function SearchView({
                 </div>
                 <CopyButton value={validation.normalized} label="Copy" />
               </div>
-              <div className="border-t border-emerald-200/80 pt-3 flex items-start justify-between gap-4">
-                <div className="min-w-0">
-                  <p className="text-emerald-900 font-medium">Private Key (WIF) · {match.path}</p>
-                  <p className="font-mono text-xs text-slate-900 break-all mt-0.5">
-                    {revealWif
-                      ? match.wif
-                      : '••••••••••••••••••••••••••••••••••••••••••••••••••••'}
-                  </p>
-                </div>
-                <div className="flex items-center gap-3 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setRevealWif((v) => !v)}
-                    className="inline-flex items-center gap-1 text-emerald-900 hover:text-slate-900 cursor-pointer"
-                  >
-                    {revealWif ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                    {revealWif ? 'Hide' : 'Reveal'}
-                  </button>
-                  {revealWif ? <CopyButton value={match.wif} label="Copy" /> : null}
-                </div>
-              </div>
+              <p className="text-[11px] text-emerald-900/80 border-t border-emerald-200/80 pt-2">
+                Private keys and WIF values are never emitted from the worker, stored, or logged.
+              </p>
             </div>
           </div>
         ) : null}
@@ -786,7 +828,9 @@ export function SearchView({
                     </td>
                     <td className="py-2.5 pl-3 pr-6 text-right whitespace-nowrap">
                       {rec.status === 'matched' ? (
-                        <span className="font-semibold text-emerald-700">Found: {rec.foundPassphrase}</span>
+                        <span className="font-semibold text-emerald-700">
+                          Found: {rec.foundPassphrase === '' ? '(blank)' : rec.foundPassphrase}
+                        </span>
                       ) : (
                         <span className="text-slate-500 capitalize">{rec.status}</span>
                       )}

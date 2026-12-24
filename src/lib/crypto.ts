@@ -11,12 +11,14 @@ import { ripemd160 } from '@noble/hashes/legacy.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, concatBytes, utf8ToBytes } from '@noble/hashes/utils.js';
 import { bech32, createBase58check } from '@scure/base';
-import type {
-  AddressStandard,
-  DerivedAddress,
-  EntropyBits,
-  FileDigestResult,
-  FileEncodingMode,
+import {
+  PUZZLE_CONSTANTS,
+  type AddressStandard,
+  type CalibrationResult,
+  type DerivedAddress,
+  type EntropyBits,
+  type FileDigestResult,
+  type FileEncodingMode,
 } from './types';
 
 const b58check = createBase58check(sha256);
@@ -26,11 +28,11 @@ export const STANDARD_META: Record<
   { label: string; shortLabel: string; purpose: number; prefix: string; description: string }
 > = {
   bip84: {
-    label: 'BIP-84 Native SegWit',
+    label: 'BIP-84 Native SegWit (Primary)',
     shortLabel: 'BIP-84',
     purpose: 84,
     prefix: 'bc1q',
-    description: 'Bech32 P2WPKH addresses (standard for bc1q… targets)',
+    description: 'Bech32 P2WPKH addresses (primary format for the kitten puzzle)',
   },
   bip49: {
     label: 'BIP-49 Nested SegWit',
@@ -66,15 +68,22 @@ export function pubkeyToAddress(pubkey: Uint8Array, standard: AddressStandard): 
   return b58check.encode(concatBytes(new Uint8Array([0x00]), pubHash));
 }
 
-export function privateKeyToWif(privateKey: Uint8Array): string {
-  return b58check.encode(concatBytes(new Uint8Array([0x80]), privateKey, new Uint8Array([0x01])));
-}
-
+/**
+ * BIP-39 specifies Unicode NFKD normalization for mnemonics.
+ */
 export function normalizeMnemonic(raw: string): string {
   return raw
+    .normalize('NFKD')
     .trim()
     .toLowerCase()
     .replace(/\s+/g, ' ');
+}
+
+/**
+ * BIP-39 specifies Unicode NFKD normalization for passphrases while preserving exact spacing.
+ */
+export function normalizePassphrase(raw: string): string {
+  return raw.normalize('NFKD');
 }
 
 export interface MnemonicValidation {
@@ -157,7 +166,7 @@ export async function deriveSeedHexAndBytes(
   passphrase: string,
 ): Promise<{ seedBytes: Uint8Array; seedHex: string }> {
   const normalized = normalizeMnemonic(mnemonic);
-  const normalizedPass = passphrase.normalize('NFKD');
+  const normalizedPass = normalizePassphrase(passphrase);
   let seedBytes: Uint8Array;
   if (typeof globalThis.crypto !== 'undefined' && globalThis.crypto.subtle) {
     seedBytes = await mnemonicToSeedWebcrypto(normalized, normalizedPass);
@@ -167,6 +176,9 @@ export async function deriveSeedHexAndBytes(
   return { seedBytes, seedHex: bytesToHex(seedBytes) };
 }
 
+/**
+ * Derives public Bitcoin addresses only — private keys and WIF strings are never returned or exposed.
+ */
 export function deriveAddressesFromSeed(
   seedBytes: Uint8Array,
   standard: AddressStandard,
@@ -178,25 +190,49 @@ export function deriveAddressesFromSeed(
 ): DerivedAddress[] {
   const root = HDKey.fromMasterSeed(seedBytes);
   const purpose = STANDARD_META[standard].purpose;
-  const accountNode = root.derive(`m/${purpose}'/0'/${account}'/${change}`);
+  const safeAccount = Math.max(0, Math.floor(account));
+  const safeChange = change === 1 ? 1 : 0;
+  const safeStart = Math.max(0, Math.floor(startIndex));
+  const safeCount = Math.max(1, Math.floor(count));
+
+  const accountNode = root.derive(`m/${purpose}'/0'/${safeAccount}'/${safeChange}`);
   const results: DerivedAddress[] = [];
-  for (let i = 0; i < count; i++) {
-    const idx = startIndex + i;
+  for (let i = 0; i < safeCount; i++) {
+    const idx = safeStart + i;
     const child = accountNode.deriveChild(idx);
-    if (!child.publicKey || !child.privateKey) continue;
+    if (!child.publicKey) continue;
     const address = pubkeyToAddress(child.publicKey, standard);
-    const path = `m/${purpose}'/0'/${account}'/${change}/${idx}`;
+    const path = `m/${purpose}'/0'/${safeAccount}'/${safeChange}/${idx}`;
     results.push({
       standard,
       index: idx,
       path,
       address,
       publicKeyHex: bytesToHex(child.publicKey),
-      wif: privateKeyToWif(child.privateKey),
       isMatch: targetSet ? targetSet.has(address.toLowerCase()) : false,
     });
   }
   return results;
+}
+
+/**
+ * Runs a deterministic BIP39/BIP32/BIP84 calibration test using the known kitten mnemonic
+ * and an empty passphrase against bc1q57euh23y3qs2f9d5mtwpax5lqecfvrdkqce82a.
+ */
+export async function runKittenCalibration(): Promise<CalibrationResult> {
+  const normalizedMnemonic = normalizeMnemonic(PUZZLE_CONSTANTS.kittenCalibrationMnemonic);
+  const normalizedPassphrase = normalizePassphrase('');
+  const { seedBytes } = await deriveSeedHexAndBytes(normalizedMnemonic, normalizedPassphrase);
+  const [derived] = deriveAddressesFromSeed(seedBytes, 'bip84', 0, 0, 0, 1);
+  const derivedAddress = derived?.address ?? '';
+  return {
+    passed: derivedAddress === PUZZLE_CONSTANTS.noPassphraseAddress,
+    path: PUZZLE_CONSTANTS.defaultPath,
+    expectedAddress: PUZZLE_CONSTANTS.noPassphraseAddress,
+    derivedAddress,
+    mnemonicNormalizedNFKD: normalizedMnemonic === normalizedMnemonic.normalize('NFKD'),
+    passphraseNormalizedNFKD: normalizedPassphrase === normalizedPassphrase.normalize('NFKD'),
+  };
 }
 
 function readFileAsDataUrl(file: File): Promise<string> {

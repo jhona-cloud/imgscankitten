@@ -12,7 +12,6 @@ export interface DerivedAddress {
   path: string;
   address: string;
   publicKeyHex: string;
-  wif: string;
   isMatch: boolean;
 }
 
@@ -36,10 +35,18 @@ export interface MatchResult {
   path: string;
   address: string;
   publicKeyHex: string;
-  wif: string;
   testedCount: number;
   elapsedMs: number;
   foundAt: string;
+}
+
+export interface CalibrationResult {
+  passed: boolean;
+  path: string;
+  expectedAddress: string;
+  derivedAddress: string;
+  mnemonicNormalizedNFKD: boolean;
+  passphraseNormalizedNFKD: boolean;
 }
 
 export interface SearchSessionRecord {
@@ -58,6 +65,9 @@ export interface SearchSessionRecord {
 export const PUZZLE_CONSTANTS = {
   targetAddress: 'bc1qcyrndzgy036f6ax370g8zyvlw86ulawgt0246r',
   noPassphraseAddress: 'bc1q57euh23y3qs2f9d5mtwpax5lqecfvrdkqce82a',
+  kittenEntropyHex: '1808d35318ac7cb98b69ff9779b699d6a631f15e0b353ac89b7c4020774832ed',
+  kittenCalibrationMnemonic:
+    'blossom educate state course sick fresh color divide number soap please pull glide weather join grit depart dynamic tenant leopard alter piano slight room',
   prizeBtc: '0.01 BTC',
   creator: 'Corey Phillips',
   project: 'bitimage',
