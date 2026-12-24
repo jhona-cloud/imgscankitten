@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Download,
   Pause,
   Play,
   Square,
@@ -11,6 +12,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { ENCODING_LABELS, formatDuration, inspectMnemonic, STANDARD_META } from '../lib/crypto';
+import { downloadTextFile } from '../lib/generators';
 import type { AddressStandard, MatchResult, SearchSessionRecord } from '../lib/types';
 import type {
   WorkerDoneResponse,
@@ -38,6 +40,8 @@ interface SearchViewProps {
   onRecordHistory: (record: SearchSessionRecord) => void;
   onClearHistory: () => void;
   onOpenDerive: () => void;
+  exactModeSignal?: number;
+  autoStartSignal?: number;
 }
 
 type RunStatus = 'idle' | 'running' | 'paused' | 'matched' | 'completed' | 'stopped';
@@ -60,6 +64,8 @@ export function SearchView({
   onRecordHistory,
   onClearHistory,
   onOpenDerive,
+  exactModeSignal = 0,
+  autoStartSignal = 0,
 }: SearchViewProps) {
   const maxThreads = useMemo(() => {
     const hw = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 4;
@@ -87,8 +93,11 @@ export function SearchView({
   const [elapsedMs, setElapsedMs] = useState(0);
   const [recentSamples, setRecentSamples] = useState<string[]>([]);
   const [match, setMatch] = useState<MatchResult | null>(null);
+  const [exactModeNotice, setExactModeNotice] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const handledExactSignalRef = useRef(0);
+  const handledAutoStartSignalRef = useRef(0);
 
   const workersRef = useRef<Worker[]>([]);
   const queueRef = useRef<string[]>([]);
@@ -127,44 +136,53 @@ export function SearchView({
   );
 
   const preparedCandidates = useMemo(() => {
+    // Preserve exact leading, trailing, and internal whitespace; strip only CR from CRLF.
     const rawLines = candidateListText
       .split(/\r?\n/)
       .map((l) => l.replace(/\r$/, ''))
       .filter((l) => l.length > 0);
-    const out = new Set<string>();
-    if (includeEmpty) out.add('');
+    const out: string[] = [];
+    const seenNFKD = new Set<string>();
+    const addCandidate = (candidate: string) => {
+      const key = candidate.normalize('NFKD');
+      if (seenNFKD.has(key)) return;
+      seenNFKD.add(key);
+      out.push(candidate);
+    };
+
+    if (includeEmpty) addCandidate('');
     for (const line of rawLines) {
-      out.add(line);
+      addCandidate(line);
       const variants = [line];
       if (mutateLower) {
         const v = line.toLowerCase();
-        out.add(v);
+        addCandidate(v);
         variants.push(v);
       }
       if (mutateTitle && line.length > 0) {
         const v = line[0].toUpperCase() + line.slice(1).toLowerCase();
-        out.add(v);
+        addCandidate(v);
         variants.push(v);
       }
       if (mutateUpper) {
         const v = line.toUpperCase();
-        out.add(v);
+        addCandidate(v);
         variants.push(v);
       }
       if (mutateBang) {
         for (const base of new Set(variants)) {
-          out.add(`${base}!`);
+          addCandidate(`${base}!`);
         }
       }
       if (mutateDigits) {
         for (const base of new Set(variants)) {
           for (let d = 0; d <= 9; d++) {
-            out.add(`${base}${d}`);
+            addCandidate(`${base}${d}`);
           }
         }
       }
     }
-    return Array.from(out);
+    return out;
   }, [candidateListText, includeEmpty, mutateLower, mutateTitle, mutateUpper, mutateDigits, mutateBang]);
 
   const terminateAllWorkers = () => {
@@ -445,11 +463,60 @@ export function SearchView({
     try {
       const text = await file.text();
       onCandidateListTextChange(text);
+      setExactModeNotice(false);
       setErrorMsg(null);
     } catch {
       setErrorMsg('Unable to read the selected text file.');
     }
   };
+
+  useEffect(() => {
+    if (exactModeSignal > 0 && exactModeSignal !== handledExactSignalRef.current) {
+      handledExactSignalRef.current = exactModeSignal;
+      setMutateLower(false);
+      setMutateTitle(false);
+      setMutateUpper(false);
+      setMutateBang(false);
+      setMutateDigits(false);
+      setIncludeEmpty(false);
+      setExactModeNotice(true);
+      setErrorMsg(null);
+    }
+  }, [exactModeSignal]);
+
+  useEffect(() => {
+    const exactModeSettled =
+      exactModeSignal === 0 ||
+      (handledExactSignalRef.current === exactModeSignal &&
+        !mutateLower &&
+        !mutateTitle &&
+        !mutateUpper &&
+        !mutateBang &&
+        !mutateDigits &&
+        !includeEmpty);
+    if (
+      autoStartSignal > 0 &&
+      autoStartSignal !== handledAutoStartSignalRef.current &&
+      exactModeSettled &&
+      preparedCandidates.length > 0 &&
+      status !== 'running' &&
+      status !== 'paused'
+    ) {
+      handledAutoStartSignalRef.current = autoStartSignal;
+      handleStart();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    autoStartSignal,
+    exactModeSignal,
+    mutateLower,
+    mutateTitle,
+    mutateUpper,
+    mutateBang,
+    mutateDigits,
+    includeEmpty,
+    preparedCandidates.length,
+  ]);
 
   const progressPct = totalCount > 0 ? Math.min(100, (testedCount / totalCount) * 100) : 0;
   const speed = elapsedMs > 150 ? testedCount / (elapsedMs / 1000) : 0;
@@ -511,14 +578,35 @@ export function SearchView({
             </button>
             <button
               type="button"
+              disabled={preparedCandidates.length === 0}
+              onClick={() =>
+                downloadTextFile('search-candidates.txt', preparedCandidates.join('\n'))
+              }
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Download className="w-3.5 h-3.5" aria-hidden="true" />
+              Export .txt
+            </button>
+            <button
+              type="button"
               disabled={isActive}
-              onClick={() => onCandidateListTextChange('')}
+              onClick={() => {
+                onCandidateListTextChange('');
+                setExactModeNotice(false);
+              }}
               className="text-xs font-medium text-slate-500 hover:text-slate-900 disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0 px-2"
             >
               Clear list
             </button>
           </div>
         </div>
+
+        {exactModeNotice ? (
+          <div className="bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2 text-xs text-slate-700">
+            Exact candidates loaded from the generator — case and affix mutations are turned off so exact strings
+            and spacing are preserved verbatim.
+          </div>
+        ) : null}
 
         <textarea
           rows={7}
@@ -638,7 +726,7 @@ export function SearchView({
                     className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-red-700 bg-white border border-red-200 rounded-lg hover:bg-red-50 cursor-pointer whitespace-nowrap shrink-0"
                   >
                     <Square className="w-3.5 h-3.5" aria-hidden="true" />
-                    Stop
+                    Cancel
                   </button>
                 </>
               )}
@@ -793,11 +881,23 @@ export function SearchView({
 
       {/* Live Progress */}
       <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-6">
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-4">
           <div>
-            <p className="text-xs text-slate-500">Checked</p>
+            <p className="text-xs text-slate-500">Total generated</p>
             <p className="text-xl font-semibold text-slate-900 mt-1 tabular-nums">
-              {testedCount.toLocaleString()} / {totalCount.toLocaleString()}
+              {(isActive || testedCount > 0 ? totalCount : preparedCandidates.length).toLocaleString()}
+            </p>
+          </div>
+          <div>
+            <p className="text-xs text-slate-500">Tested</p>
+            <p className="text-xl font-semibold text-slate-900 mt-1 tabular-nums">
+              {testedCount.toLocaleString()}
+            </p>
+          </div>
+          <div>
+            <p className="text-xs text-slate-500">Remaining</p>
+            <p className="text-xl font-semibold text-slate-900 mt-1 tabular-nums">
+              {(isActive || testedCount > 0 ? remaining : preparedCandidates.length).toLocaleString()}
             </p>
           </div>
           <div>
@@ -811,12 +911,11 @@ export function SearchView({
             <p className="text-xs text-slate-500">Time elapsed</p>
             <p className="text-xl font-semibold text-slate-900 mt-1 tabular-nums">
               {formatDuration(elapsedMs)}
-            </p>
-          </div>
-          <div>
-            <p className="text-xs text-slate-500">Time left</p>
-            <p className="text-xl font-semibold text-slate-900 mt-1 tabular-nums">
-              {isActive && remaining > 0 ? formatDuration(etaMs) : '—'}
+              {isActive && remaining > 0 ? (
+                <span className="block text-[11px] font-normal text-slate-500 mt-0.5">
+                  ETA {formatDuration(etaMs)}
+                </span>
+              ) : null}
             </p>
           </div>
         </div>

@@ -77,6 +77,8 @@ export default function App() {
   );
   const [calibration, setCalibration] = useState<CalibrationResult | null>(null);
   const [isCalibrating, setIsCalibrating] = useState(false);
+  const [exactModeSignal, setExactModeSignal] = useState(0);
+  const [autoStartSignal, setAutoStartSignal] = useState(0);
 
   const executeCalibration = useCallback(async () => {
     setIsCalibrating(true);
@@ -144,8 +146,17 @@ export default function App() {
     setHistory([]);
   };
 
-  const handleSendToSearch = (candidates: string[]) => {
+  const handleSendToSearch = (
+    candidates: string[],
+    options?: { exactMode?: boolean; autoStart?: boolean },
+  ) => {
     setCandidateListText(candidates.join('\n'));
+    if (options?.exactMode) {
+      setExactModeSignal((n) => n + 1);
+    }
+    if (options?.autoStart) {
+      setAutoStartSignal((n) => n + 1);
+    }
     setActiveTab('search');
   };
 
@@ -337,6 +348,8 @@ export default function App() {
             onRecordHistory={handleRecordHistory}
             onClearHistory={handleClearHistory}
             onOpenDerive={() => setActiveTab('derive')}
+            exactModeSignal={exactModeSignal}
+            autoStartSignal={autoStartSignal}
           />
         ) : null}
 

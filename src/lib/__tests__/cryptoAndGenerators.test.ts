@@ -13,7 +13,14 @@ import {
   normalizePassphrase,
   runKittenCalibration,
 } from '../crypto.ts';
-import { buildPythonRunnerScript, generateMultiwordCombinations } from '../generators.ts';
+import {
+  buildPythonRunnerScript,
+  formatThreeWordCandidate,
+  generateMultiwordCombinations,
+  generateThematicThreeWordCombinations,
+  THEMATIC_JOIN_STYLES,
+  THEMATIC_VOCABULARY,
+} from '../generators.ts';
 import { PUZZLE_CONSTANTS } from '../types.ts';
 
 test('calibration: known kitten entropy maps to expected 24-word mnemonic', () => {
@@ -469,4 +476,220 @@ test('experimental mode: generated Python runner and browser worker match decoup
   assert.equal(workerSource.includes('DEFAULT_ENCODING_MAP'), true);
   assert.equal(/privateKeyToWif|ToWif|PrivateKey\(|\bwif\b/i.test(workerSource), false);
 });
+
+test('thematic generator: curated 35-word vocabulary is exact and unique', () => {
+  const expected = [
+    'kitten',
+    'kittens',
+    'kitty',
+    'cat',
+    'cats',
+    'bitcoin',
+    'bitimage',
+    'corey',
+    'phillips',
+    'andreas',
+    'antonopoulos',
+    'pixabay',
+    'mallander',
+    'photo',
+    'photos',
+    'image',
+    'picture',
+    'lawn',
+    'litter',
+    'grass',
+    'base64',
+    'sha256',
+    'hash',
+    'entropy',
+    'mnemonic',
+    'bip39',
+    'bip32',
+    'bip84',
+    'passphrase',
+    'wallet',
+    'address',
+    'steganography',
+    'private',
+    'key',
+    'viability',
+  ];
+  assert.equal(THEMATIC_VOCABULARY.length, 35);
+  assert.equal(new Set(THEMATIC_VOCABULARY).size, 35);
+  assert.deepEqual([...THEMATIC_VOCABULARY], expected);
+});
+
+test('thematic generator: all six joining styles produce exact formatting', () => {
+  const triple: readonly [string, string, string] = ['bitcoin', 'kitten', 'photo'];
+  assert.equal(THEMATIC_JOIN_STYLES.length, 6);
+  assert.equal(formatThreeWordCandidate(triple, 'space'), 'bitcoin kitten photo');
+  assert.equal(formatThreeWordCandidate(triple, 'none'), 'bitcoinkittenphoto');
+  assert.equal(formatThreeWordCandidate(triple, 'underscore'), 'bitcoin_kitten_photo');
+  assert.equal(formatThreeWordCandidate(triple, 'hyphen'), 'bitcoin-kitten-photo');
+  assert.equal(formatThreeWordCandidate(triple, 'camelCase'), 'bitcoinKittenPhoto');
+  assert.equal(formatThreeWordCandidate(triple, 'PascalCase'), 'BitcoinKittenPhoto');
+});
+
+test('thematic generator: ordered three-word combinations, reverse ordering, and accurate limits', () => {
+  const result = generateThematicThreeWordCombinations({
+    wordsText: 'bitcoin\nkitten\nphoto',
+    styles: ['space', 'none', 'underscore', 'hyphen', 'camelCase', 'PascalCase'],
+    includeReversed: false,
+    allowWordReuse: false,
+    maxResults: 36,
+  });
+
+  // 3 words -> 3 * 2 * 1 = 6 ordered triples * 6 styles = 36 unique candidates
+  assert.equal(result.uniqueWordCount, 3);
+  assert.equal(result.tripleCount, 6);
+  assert.equal(result.estimatedTotal, 36);
+  assert.equal(result.candidates.length, 36);
+  assert.equal(result.truncated, false);
+  assert.equal(new Set(result.candidates).size, 36);
+
+  // Verify exact expected strings appear
+  for (const expected of [
+    'bitcoin kitten photo',
+    'bitcoinkittenphoto',
+    'bitcoin_kitten_photo',
+    'bitcoin-kitten-photo',
+    'bitcoinKittenPhoto',
+    'BitcoinKittenPhoto',
+    'photo kitten bitcoin',
+    'PhotoKittenBitcoin',
+  ]) {
+    assert.equal(result.candidates.includes(expected), true, `Missing ${expected}`);
+  }
+
+  // With reverse ordering enabled and a tight cap (12), reversed pair must appear right next to forward
+  const reversedEarly = generateThematicThreeWordCombinations({
+    wordsText: 'bitcoin\nkitten\nphoto',
+    styles: ['space', 'none', 'underscore', 'hyphen', 'camelCase', 'PascalCase'],
+    includeReversed: true,
+    allowWordReuse: false,
+    maxResults: 12,
+  });
+  assert.equal(reversedEarly.truncated, true);
+  assert.equal(reversedEarly.candidates.length, 12);
+  assert.equal(reversedEarly.candidates[0], 'bitcoin kitten photo');
+  assert.equal(reversedEarly.candidates[1], 'photo kitten bitcoin');
+  assert.equal(reversedEarly.candidates[8], 'bitcoinKittenPhoto');
+  assert.equal(reversedEarly.candidates[9], 'photoKittenBitcoin');
+  assert.equal(reversedEarly.candidates[10], 'BitcoinKittenPhoto');
+  assert.equal(reversedEarly.candidates[11], 'PhotoKittenBitcoin');
+
+  // Verify curated 35-word triple count matches 35 * 34 * 33 = 39,270
+  const curatedCapped = generateThematicThreeWordCombinations({
+    wordsText: THEMATIC_VOCABULARY.join('\n'),
+    styles: ['space'],
+    includeReversed: false,
+    allowWordReuse: false,
+    maxResults: 100,
+  });
+  assert.equal(curatedCapped.uniqueWordCount, 35);
+  assert.equal(curatedCapped.tripleCount, 39270);
+  assert.equal(curatedCapped.estimatedTotal, 39270);
+  assert.equal(curatedCapped.truncated, true);
+  assert.equal(curatedCapped.candidates.length, 100);
+});
+
+test('thematic generator: duplicate removal and Unicode NFKD normalization', () => {
+  const result = generateThematicThreeWordCombinations({
+    wordsText: 'caf\u00e9\ncafe\u0301\nkitten\nkitten\nphoto',
+    styles: ['space', 'hyphen'],
+    includeReversed: true,
+    allowWordReuse: false,
+    normalizeNFKD: true,
+    maxResults: 100,
+  });
+  assert.equal(result.uniqueWordCount, 3);
+  assert.equal(result.candidates.length, 12);
+  assert.equal(new Set(result.candidates).size, 12);
+  assert.ok(result.duplicatesRemoved > 0);
+  assert.ok(result.candidates.every((c) => c === c.normalize('NFKD')));
+  assert.equal(result.candidates.includes('cafe\u0301 kitten photo'), true);
+});
+
+test('thematic generator: preserves meaningful leading, trailing, and internal whitespace across all styles', () => {
+  const result = generateThematicThreeWordCombinations({
+    wordsText: ' bitcoin\nkitten \na  b',
+    styles: ['space', 'none', 'underscore', 'hyphen', 'camelCase', 'PascalCase'],
+    includeReversed: false,
+    allowWordReuse: false,
+    maxResults: 100,
+  });
+  assert.equal(result.candidates.includes(' bitcoin kitten  a  b'), true);
+  assert.equal(result.candidates.includes(' bitcoinkitten a  b'), true);
+  assert.equal(result.candidates.includes(' bitcoin_kitten _a  b'), true);
+  assert.equal(result.candidates.includes(' bitcoin-kitten -a  b'), true);
+  assert.equal(result.candidates.includes(' bitcoinKitten A  b'), true);
+  assert.equal(result.candidates.includes(' BitcoinKitten A  b'), true);
+});
+
+test('thematic generator: pause/resume over generated candidates skips and repeats zero items', async () => {
+  const { runInterruptibleBatch } = await import('../workerPause.ts');
+
+  const generated = generateThematicThreeWordCombinations({
+    wordsText: 'bitcoin\nkitten\nphoto',
+    styles: ['space', 'camelCase', 'PascalCase'],
+    includeReversed: true,
+    allowWordReuse: false,
+    maxResults: 100,
+  });
+  assert.equal(generated.candidates.length, 18);
+
+  const visited: string[] = [];
+  const control = { paused: false, stopped: false };
+
+  const pass1 = await runInterruptibleBatch(
+    generated.candidates,
+    control,
+    async (candidate, offset) => {
+      await Promise.resolve();
+      visited.push(candidate);
+      if (offset === 5) control.paused = true;
+      return false;
+    },
+    undefined,
+    5,
+  );
+  assert.equal(pass1.status, 'paused');
+  assert.equal(pass1.nextOffset, 6);
+  assert.equal(pass1.testedCount, 6);
+
+  control.paused = false;
+  const pass2 = await runInterruptibleBatch(
+    generated.candidates.slice(pass1.nextOffset),
+    control,
+    async (candidate) => {
+      await Promise.resolve();
+      visited.push(candidate);
+      return false;
+    },
+    undefined,
+    5,
+  );
+  assert.equal(pass2.status, 'done');
+  assert.equal(pass2.testedCount, 12);
+  assert.deepEqual(visited, generated.candidates);
+  assert.equal(new Set(visited).size, generated.candidates.length);
+});
+
+test('thematic generator UI: exposes TXT export, truncation warning, exact counts, and keeps defaults safe', async () => {
+  const { readFileSync } = await import('node:fs');
+  const builderSource = readFileSync(new URL('../../components/WordlistBuilderView.tsx', import.meta.url), 'utf8');
+  const searchSource = readFileSync(new URL('../../components/SearchView.tsx', import.meta.url), 'utf8');
+
+  assert.equal(builderSource.includes('Three-Word Thematic Passphrase Generator'), true);
+  assert.equal(builderSource.includes('three-word-thematic-wordlist.txt'), true);
+  assert.equal(builderSource.includes('Candidate-generation limit reached'), true);
+  assert.equal(builderSource.includes('exactMode: true'), true);
+  assert.equal(searchSource.includes('Total generated'), true);
+  assert.equal(searchSource.includes('Tested'), true);
+  assert.equal(searchSource.includes('Remaining'), true);
+  assert.equal(searchSource.includes("candidate.normalize('NFKD')"), true);
+  assert.equal(searchSource.includes('Cancel'), true);
+});
+
 

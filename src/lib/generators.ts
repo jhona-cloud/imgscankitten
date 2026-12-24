@@ -29,6 +29,84 @@ export interface MultiwordGeneratorOptions {
   maxResults: number;
 }
 
+export type ThematicJoinStyle =
+  | 'space'
+  | 'none'
+  | 'underscore'
+  | 'hyphen'
+  | 'camelCase'
+  | 'PascalCase';
+
+export const THEMATIC_JOIN_STYLES: ReadonlyArray<{
+  id: ThematicJoinStyle;
+  label: string;
+  example: string;
+}> = [
+  { id: 'space', label: 'Space', example: 'bitcoin kitten photo' },
+  { id: 'none', label: 'No separator', example: 'bitcoinkittenphoto' },
+  { id: 'underscore', label: 'Underscore', example: 'bitcoin_kitten_photo' },
+  { id: 'hyphen', label: 'Hyphen', example: 'bitcoin-kitten-photo' },
+  { id: 'camelCase', label: 'camelCase', example: 'bitcoinKittenPhoto' },
+  { id: 'PascalCase', label: 'PascalCase', example: 'BitcoinKittenPhoto' },
+];
+
+export const THEMATIC_VOCABULARY: readonly string[] = [
+  'kitten',
+  'kittens',
+  'kitty',
+  'cat',
+  'cats',
+  'bitcoin',
+  'bitimage',
+  'corey',
+  'phillips',
+  'andreas',
+  'antonopoulos',
+  'pixabay',
+  'mallander',
+  'photo',
+  'photos',
+  'image',
+  'picture',
+  'lawn',
+  'litter',
+  'grass',
+  'base64',
+  'sha256',
+  'hash',
+  'entropy',
+  'mnemonic',
+  'bip39',
+  'bip32',
+  'bip84',
+  'passphrase',
+  'wallet',
+  'address',
+  'steganography',
+  'private',
+  'key',
+  'viability',
+];
+
+export interface ThematicThreeWordOptions {
+  wordsText: string;
+  styles: ThematicJoinStyle[];
+  includeReversed: boolean;
+  allowWordReuse?: boolean;
+  normalizeNFKD?: boolean;
+  maxResults: number;
+}
+
+export interface ThematicThreeWordResult {
+  candidates: string[];
+  uniqueWordCount: number;
+  tripleCount: number;
+  estimatedTotal: number;
+  duplicatesRemoved: number;
+  truncated: boolean;
+  limitApplied: number;
+}
+
 const LEET_MAP: Record<string, string> = {
   a: '4',
   e: '3',
@@ -165,6 +243,154 @@ export function generateMultiwordCombinations(options: MultiwordGeneratorOptions
     uniqueWordCount: n,
     estimatedTotal,
     truncated,
+  };
+}
+
+function preserveWhitespaceCase(token: string, capitalizeFirst: boolean): string {
+  const match = /^(\s*)([\s\S]*?)(\s*)$/.exec(token);
+  if (!match) return token;
+  const [, leading, core, trailing] = match;
+  if (core.length === 0) return token;
+  if (!capitalizeFirst) {
+    return `${leading}${core.toLowerCase()}${trailing}`;
+  }
+  return `${leading}${core[0].toUpperCase()}${core.slice(1).toLowerCase()}${trailing}`;
+}
+
+export function formatThreeWordCandidate(
+  words: readonly [string, string, string],
+  style: ThematicJoinStyle,
+): string {
+  const [w1, w2, w3] = words;
+  switch (style) {
+    case 'space':
+      return `${w1} ${w2} ${w3}`;
+    case 'none':
+      return `${w1}${w2}${w3}`;
+    case 'underscore':
+      return `${w1}_${w2}_${w3}`;
+    case 'hyphen':
+      return `${w1}-${w2}-${w3}`;
+    case 'camelCase':
+      return `${preserveWhitespaceCase(w1, false)}${preserveWhitespaceCase(w2, true)}${preserveWhitespaceCase(w3, true)}`;
+    case 'PascalCase':
+      return `${preserveWhitespaceCase(w1, true)}${preserveWhitespaceCase(w2, true)}${preserveWhitespaceCase(w3, true)}`;
+  }
+}
+
+/**
+ * Three-Word Thematic Passphrase Generator.
+ * Generates ordered 3-word combinations across the selected joining styles,
+ * optionally emitting reversed word orders, applying BIP-39 NFKD normalization,
+ * preserving intentional leading/trailing/internal whitespace verbatim,
+ * deduplicating exactly, and accurately reporting when a limit is hit.
+ */
+export function generateThematicThreeWordCombinations(
+  options: ThematicThreeWordOptions,
+): ThematicThreeWordResult {
+  const normalizeNFKD = options.normalizeNFKD !== false;
+  const allowWordReuse = Boolean(options.allowWordReuse);
+  const limit = Math.max(1, Math.min(500000, Math.floor(options.maxResults)));
+
+  // Preserve intentional leading, trailing, and internal whitespace; strip only CR from CRLF.
+  const rawWords = options.wordsText
+    .split(/\r?\n/)
+    .map((w) => w.replace(/\r$/, ''))
+    .filter((w) => w.length > 0);
+
+  const uniqueWords: string[] = [];
+  const seenWords = new Set<string>();
+  let duplicatesRemoved = 0;
+
+  for (const raw of rawWords) {
+    const token = normalizeNFKD ? raw.normalize('NFKD') : raw;
+    if (seenWords.has(token)) {
+      duplicatesRemoved++;
+      continue;
+    }
+    seenWords.add(token);
+    uniqueWords.push(token);
+  }
+
+  const uniqueStyles: ThematicJoinStyle[] = [];
+  const seenStyles = new Set<ThematicJoinStyle>();
+  for (const s of options.styles) {
+    if (!seenStyles.has(s)) {
+      seenStyles.add(s);
+      uniqueStyles.push(s);
+    }
+  }
+
+  const n = uniqueWords.length;
+  if (n === 0 || uniqueStyles.length === 0 || (!allowWordReuse && n < 3)) {
+    return {
+      candidates: [],
+      uniqueWordCount: n,
+      tripleCount: 0,
+      estimatedTotal: 0,
+      duplicatesRemoved,
+      truncated: false,
+      limitApplied: limit,
+    };
+  }
+
+  const tripleCount = allowWordReuse ? n * n * n : n * (n - 1) * (n - 2);
+  const estimatedTotal = tripleCount * uniqueStyles.length;
+
+  const results = new Set<string>();
+  let truncated = false;
+
+  const tryAdd = (rawCandidate: string): boolean => {
+    const candidate = normalizeNFKD ? rawCandidate.normalize('NFKD') : rawCandidate;
+    if (results.has(candidate)) {
+      duplicatesRemoved++;
+      return true;
+    }
+    if (results.size >= limit) {
+      truncated = true;
+      return false;
+    }
+    results.add(candidate);
+    return true;
+  };
+
+  outer: for (let i = 0; i < n; i++) {
+    for (let j = 0; j < n; j++) {
+      if (!allowWordReuse && i === j) continue;
+      for (let k = 0; k < n; k++) {
+        if (!allowWordReuse && (k === i || k === j)) continue;
+        const forward: [string, string, string] = [
+          uniqueWords[i],
+          uniqueWords[j],
+          uniqueWords[k],
+        ];
+        const reversed: [string, string, string] = [
+          uniqueWords[k],
+          uniqueWords[j],
+          uniqueWords[i],
+        ];
+        for (const style of uniqueStyles) {
+          if (!tryAdd(formatThreeWordCandidate(forward, style))) {
+            break outer;
+          }
+          if (options.includeReversed) {
+            if (!tryAdd(formatThreeWordCandidate(reversed, style))) {
+              break outer;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    candidates: Array.from(results),
+    uniqueWordCount: n,
+    tripleCount,
+    estimatedTotal,
+    duplicatesRemoved,
+    truncated,
+    limitApplied: limit,
   };
 }
 
