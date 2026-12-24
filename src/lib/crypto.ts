@@ -13,8 +13,10 @@ import { bytesToHex, concatBytes, utf8ToBytes } from '@noble/hashes/utils.js';
 import { bech32, createBase58check } from '@scure/base';
 import {
   PUZZLE_CONSTANTS,
+  type AddressEncoding,
   type AddressStandard,
   type CalibrationResult,
+  type DerivationPurpose,
   type DerivedAddress,
   type EntropyBits,
   type FileDigestResult,
@@ -25,47 +27,90 @@ const b58check = createBase58check(sha256);
 
 export const STANDARD_META: Record<
   AddressStandard,
-  { label: string; shortLabel: string; purpose: number; prefix: string; description: string }
+  {
+    label: string;
+    shortLabel: string;
+    purpose: DerivationPurpose;
+    defaultEncoding: AddressEncoding;
+    prefix: string;
+    description: string;
+  }
 > = {
   bip84: {
-    label: 'BIP-84 Native SegWit (Primary)',
+    label: 'BIP-84 Native SegWit (Default)',
     shortLabel: 'BIP-84',
     purpose: 84,
+    defaultEncoding: 'p2wpkh',
     prefix: 'bc1q',
-    description: 'Bech32 P2WPKH addresses (primary format for the kitten puzzle)',
+    description: 'Standard BIP-84 path (m/84\'/0\'/...) encoded as Bech32 P2WPKH (bc1q…)',
   },
   bip49: {
     label: 'BIP-49 Nested SegWit',
     shortLabel: 'BIP-49',
     purpose: 49,
+    defaultEncoding: 'p2sh-p2wpkh',
     prefix: '3',
-    description: 'P2SH-wrapped SegWit addresses starting with 3',
+    description: 'Conventional BIP-49 path (m/49\'/0\'/...) encoded as P2SH-P2WPKH (3…)',
   },
   bip44: {
     label: 'BIP-44 Legacy',
     shortLabel: 'BIP-44',
     purpose: 44,
+    defaultEncoding: 'p2pkh',
     prefix: '1',
-    description: 'Legacy P2PKH addresses starting with 1',
+    description: 'Conventional BIP-44 path (m/44\'/0\'/...) encoded as Legacy P2PKH (1…)',
   },
 };
+
+export const ENCODING_LABELS: Record<AddressEncoding, string> = {
+  p2wpkh: 'P2WPKH Bech32 (bc1q…)',
+  'p2sh-p2wpkh': 'P2SH-P2WPKH (3…)',
+  p2pkh: 'P2PKH Legacy (1…)',
+};
+
+export function getStandardEncoding(standard: AddressStandard): AddressEncoding {
+  return STANDARD_META[standard].defaultEncoding;
+}
+
+/**
+ * Returns the effective output address encoding for a derivation standard.
+ * When experimentalBech32 is enabled, every derived public key (purpose 44, 49, or 84)
+ * is encoded as P2WPKH Bech32 (bc1q…) rather than conventional BIP-44/BIP-49 script types.
+ */
+export function getEffectiveEncoding(
+  standard: AddressStandard,
+  experimentalBech32 = false,
+): AddressEncoding {
+  return experimentalBech32 ? 'p2wpkh' : getStandardEncoding(standard);
+}
 
 export function hash160(bytes: Uint8Array): Uint8Array {
   return ripemd160(sha256(bytes));
 }
 
-export function pubkeyToAddress(pubkey: Uint8Array, standard: AddressStandard): string {
+/**
+ * Encodes a compressed secp256k1 public key using an explicit script/address encoding,
+ * completely decoupled from the BIP-32/44/49/84 derivation purpose.
+ */
+export function encodePubkeyAddress(pubkey: Uint8Array, encoding: AddressEncoding): string {
   const pubHash = hash160(pubkey);
-  if (standard === 'bip84') {
+  if (encoding === 'p2wpkh') {
     const words = bech32.toWords(pubHash);
     return bech32.encode('bc', [0, ...words]);
   }
-  if (standard === 'bip49') {
+  if (encoding === 'p2sh-p2wpkh') {
     const witnessScript = concatBytes(new Uint8Array([0x00, 0x14]), pubHash);
     const scriptHash = hash160(witnessScript);
     return b58check.encode(concatBytes(new Uint8Array([0x05]), scriptHash));
   }
   return b58check.encode(concatBytes(new Uint8Array([0x00]), pubHash));
+}
+
+/**
+ * Conventional standard-to-encoding wrapper preserved for backward compatibility.
+ */
+export function pubkeyToAddress(pubkey: Uint8Array, standard: AddressStandard): string {
+  return encodePubkeyAddress(pubkey, getStandardEncoding(standard));
 }
 
 /**
@@ -152,12 +197,15 @@ export function getMnemonicEntropyHex(mnemonic: string): string | null {
 }
 
 export function buildDerivationPath(
-  standard: AddressStandard,
+  purposeOrStandard: DerivationPurpose | AddressStandard,
   account: number,
   change: number,
   index: number,
 ): string {
-  const purpose = STANDARD_META[standard].purpose;
+  const purpose =
+    typeof purposeOrStandard === 'number'
+      ? purposeOrStandard
+      : STANDARD_META[purposeOrStandard].purpose;
   return `m/${purpose}'/0'/${account}'/${change}/${index}`;
 }
 
@@ -178,6 +226,8 @@ export async function deriveSeedHexAndBytes(
 
 /**
  * Derives public Bitcoin addresses only — private keys and WIF strings are never returned or exposed.
+ * When encodingOverride is supplied (e.g. 'p2wpkh' in experimental mode), the derived public key
+ * is encoded with that format regardless of derivation purpose (44, 49, or 84).
  */
 export function deriveAddressesFromSeed(
   seedBytes: Uint8Array,
@@ -187,9 +237,11 @@ export function deriveAddressesFromSeed(
   startIndex: number,
   count: number,
   targetSet?: Set<string>,
+  encodingOverride?: AddressEncoding,
 ): DerivedAddress[] {
   const root = HDKey.fromMasterSeed(seedBytes);
   const purpose = STANDARD_META[standard].purpose;
+  const encoding = encodingOverride ?? getStandardEncoding(standard);
   const safeAccount = Math.max(0, Math.floor(account));
   const safeChange = change === 1 ? 1 : 0;
   const safeStart = Math.max(0, Math.floor(startIndex));
@@ -201,10 +253,12 @@ export function deriveAddressesFromSeed(
     const idx = safeStart + i;
     const child = accountNode.deriveChild(idx);
     if (!child.publicKey) continue;
-    const address = pubkeyToAddress(child.publicKey, standard);
+    const address = encodePubkeyAddress(child.publicKey, encoding);
     const path = `m/${purpose}'/0'/${safeAccount}'/${safeChange}/${idx}`;
     results.push({
       standard,
+      purpose,
+      encoding,
       index: idx,
       path,
       address,

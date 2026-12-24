@@ -9,6 +9,8 @@ interface SpecViewProps {
   mnemonic: string;
   targetAddress: string;
   standard: AddressStandard;
+  experimentalBech32: boolean;
+  onExperimentalBech32Change: (value: boolean) => void;
   account: number;
   changeIndex: number;
   startIndex: number;
@@ -19,6 +21,8 @@ export function SpecView({
   mnemonic,
   targetAddress,
   standard,
+  experimentalBech32,
+  onExperimentalBech32Change,
   account,
   changeIndex,
   startIndex,
@@ -42,13 +46,14 @@ export function SpecView({
       buildPythonRunnerScript({
         mnemonic: validation.normalized || PUZZLE_CONSTANTS.kittenCalibrationMnemonic,
         targets: targets.length > 0 ? targets : [PUZZLE_CONSTANTS.targetAddress],
-        standards: [standard],
+        standards: experimentalBech32 ? ['bip84', 'bip49', 'bip44'] : [standard],
+        experimentalBech32,
         account,
         change: changeIndex,
         startIndex,
         addressCount: Math.max(1, addressCount),
       }),
-    [validation.normalized, targets, standard, account, changeIndex, startIndex, addressCount],
+    [validation.normalized, targets, standard, experimentalBech32, account, changeIndex, startIndex, addressCount],
   );
 
   const handleRunCalibration = async () => {
@@ -177,12 +182,24 @@ export function SpecView({
 
       <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-4 flex-wrap">
-          <div>
+          <div className="space-y-1.5">
             <h2 className="text-sm font-semibold text-slate-900">Download Python Script (Optional)</h2>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="text-xs text-slate-500">
               For testing large <span className="font-mono">.txt</span> wordlists on your own PC (never prints WIF or
               private keys).
             </p>
+            <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none pt-1">
+              <input
+                type="checkbox"
+                checked={experimentalBech32}
+                onChange={(e) => onExperimentalBech32Change(e.target.checked)}
+                className="accent-[#C2410C]"
+              />
+              <span>
+                Experimental: include alternative HD paths (44&apos;, 49&apos;, 84&apos;) encoded as P2WPKH Bech32
+                (not conventional BIP-44/49)
+              </span>
+            </label>
           </div>
           <div className="flex items-center gap-3">
             <CopyButton value={pythonScript} label="Copy" />

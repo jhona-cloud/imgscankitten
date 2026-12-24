@@ -1,5 +1,9 @@
 export type AddressStandard = 'bip84' | 'bip49' | 'bip44';
 
+export type AddressEncoding = 'p2wpkh' | 'p2sh-p2wpkh' | 'p2pkh';
+
+export type DerivationPurpose = 84 | 49 | 44;
+
 export type FileEncodingMode = 'base64Payload' | 'dataUri' | 'rawBytes';
 
 export type EntropyBits = 256 | 128;
@@ -8,6 +12,8 @@ export type AppTab = 'derive' | 'search' | 'wordlist' | 'spec';
 
 export interface DerivedAddress {
   standard: AddressStandard;
+  purpose: DerivationPurpose;
+  encoding: AddressEncoding;
   index: number;
   path: string;
   address: string;
@@ -32,6 +38,9 @@ export interface FileDigestResult {
 export interface MatchResult {
   passphrase: string;
   standard: AddressStandard;
+  purpose: DerivationPurpose;
+  encoding: AddressEncoding;
+  experimentalBech32: boolean;
   path: string;
   address: string;
   publicKeyHex: string;
@@ -55,6 +64,7 @@ export interface SearchSessionRecord {
   mnemonicPreview: string;
   targetAddresses: string[];
   standards: AddressStandard[];
+  experimentalBech32?: boolean;
   tested: number;
   total: number;
   elapsedMs: number;

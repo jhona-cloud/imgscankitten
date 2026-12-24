@@ -10,7 +10,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { formatDuration, inspectMnemonic, STANDARD_META } from '../lib/crypto';
+import { ENCODING_LABELS, formatDuration, inspectMnemonic, STANDARD_META } from '../lib/crypto';
 import type { AddressStandard, MatchResult, SearchSessionRecord } from '../lib/types';
 import type {
   WorkerDoneResponse,
@@ -27,6 +27,8 @@ interface SearchViewProps {
   targetAddress: string;
   onTargetAddressChange: (value: string) => void;
   defaultStandard: AddressStandard;
+  experimentalBech32: boolean;
+  onExperimentalBech32Change: (value: boolean) => void;
   account: number;
   changeIndex: number;
   defaultStartIndex: number;
@@ -47,6 +49,8 @@ export function SearchView({
   targetAddress,
   onTargetAddressChange,
   defaultStandard,
+  experimentalBech32,
+  onExperimentalBech32Change,
   account,
   changeIndex,
   defaultStartIndex,
@@ -104,6 +108,7 @@ export function SearchView({
     mnemonic: string;
     targets: string[];
     standards: AddressStandard[];
+    experimentalBech32: boolean;
     account: number;
     change: number;
     startIndex: number;
@@ -198,6 +203,7 @@ export function SearchView({
         words.length > 4 ? `${words.slice(0, 2).join(' ')} … ${words.slice(-2).join(' ')}` : cfg.mnemonic,
       targetAddresses: cfg.targets,
       standards: cfg.standards,
+      experimentalBech32: cfg.experimentalBech32,
       tested: testedRef.current,
       total: totalRef.current,
       elapsedMs: accumElapsedRef.current + (pausedRef.current ? 0 : performance.now() - startTimeRef.current),
@@ -244,6 +250,7 @@ export function SearchView({
       candidates: batch,
       targets: runConfigRef.current.targets,
       standards: runConfigRef.current.standards,
+      experimentalBech32: runConfigRef.current.experimentalBech32,
       account: runConfigRef.current.account,
       change: runConfigRef.current.change,
       startIndex: runConfigRef.current.startIndex,
@@ -285,6 +292,7 @@ export function SearchView({
       mnemonic: validation.normalized,
       targets: targetLines,
       standards: selectedStandards,
+      experimentalBech32,
       account: Math.max(0, Math.floor(searchAccount)),
       change: searchChange === 1 ? 1 : 0,
       startIndex: Math.max(0, Math.floor(searchStartIndex)),
@@ -347,6 +355,9 @@ export function SearchView({
           setMatch({
             passphrase: data.passphrase,
             standard: data.standard,
+            purpose: data.purpose,
+            encoding: data.encoding,
+            experimentalBech32: data.experimentalBech32,
             path: data.path,
             address: data.address,
             publicKeyHex: data.publicKeyHex,
@@ -662,7 +673,7 @@ export function SearchView({
               </div>
               <div className="space-y-2.5">
                 <div>
-                  <span className="block font-medium text-slate-600 mb-1.5">Address Formats</span>
+                  <span className="block font-medium text-slate-600 mb-1.5">Derivation Purposes</span>
                   <div className="space-y-1">
                     {(['bip84', 'bip49', 'bip44'] as AddressStandard[]).map((std) => (
                       <label key={std} className="flex items-center gap-2 cursor-pointer">
@@ -674,12 +685,34 @@ export function SearchView({
                           className="accent-[#C2410C]"
                         />
                         <span>
-                          {STANDARD_META[std].shortLabel}
-                          {std === 'bip84' ? ' (Primary)' : ''}
+                          {experimentalBech32
+                            ? `Purpose ${STANDARD_META[std].purpose}' → P2WPKH`
+                            : `${STANDARD_META[std].shortLabel}${std === 'bip84' ? ' (Default)' : ''}`}
                         </span>
                       </label>
                     ))}
                   </div>
+                </div>
+                <div className="bg-amber-50/70 border border-amber-200 rounded-lg p-2.5 space-y-1">
+                  <label className="inline-flex items-start gap-2 font-medium text-amber-950 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      disabled={isActive}
+                      checked={experimentalBech32}
+                      onChange={(e) => {
+                        const enabled = e.target.checked;
+                        onExperimentalBech32Change(enabled);
+                        if (enabled) {
+                          setSelectedStandards(['bip84', 'bip49', 'bip44']);
+                        }
+                      }}
+                      className="mt-0.5 accent-[#C2410C]"
+                    />
+                    <span>Experimental: P2WPKH Bech32 on 44&apos;, 49&apos;, 84&apos;</span>
+                  </label>
+                  <p className="text-[11px] text-amber-900/90 pl-5 leading-snug">
+                    Not conventional BIP-44/BIP-49 derivation; forces Bech32 encoding on alternative paths.
+                  </p>
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <div>
@@ -827,7 +860,8 @@ export function SearchView({
               <div className="border-t border-emerald-200/80 pt-3 flex items-start justify-between gap-4">
                 <div className="min-w-0">
                   <p className="text-emerald-900 font-medium">
-                    Matched Address · {STANDARD_META[match.standard].shortLabel} ({match.path})
+                    Matched Address · Purpose {match.purpose}&apos; · {ENCODING_LABELS[match.encoding]} (
+                    {match.path}){match.experimentalBech32 ? ' · Experimental' : ''}
                   </p>
                   <p className="font-mono text-xs text-slate-900 break-all mt-0.5">{match.address}</p>
                 </div>

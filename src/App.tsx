@@ -63,6 +63,7 @@ export default function App() {
     loadStorage(STORAGE_KEYS.target, PUZZLE_CONSTANTS.targetAddress),
   );
   const [standard, setStandard] = useState<AddressStandard>(PUZZLE_CONSTANTS.defaultStandard);
+  const [experimentalBech32, setExperimentalBech32] = useState(false);
   const [account, setAccount] = useState(0);
   const [changeIndex, setChangeIndex] = useState(0);
   const [startIndex, setStartIndex] = useState(0);
@@ -121,6 +122,7 @@ export default function App() {
     setMnemonic('');
     setTargetAddress(PUZZLE_CONSTANTS.targetAddress);
     setStandard(PUZZLE_CONSTANTS.defaultStandard);
+    setExperimentalBech32(false);
     setAccount(0);
     setChangeIndex(0);
     setStartIndex(0);
@@ -302,6 +304,8 @@ export default function App() {
             onTargetAddressChange={setTargetAddress}
             standard={standard}
             onStandardChange={setStandard}
+            experimentalBech32={experimentalBech32}
+            onExperimentalBech32Change={setExperimentalBech32}
             account={account}
             onAccountChange={setAccount}
             changeIndex={changeIndex}
@@ -322,6 +326,8 @@ export default function App() {
             targetAddress={targetAddress}
             onTargetAddressChange={setTargetAddress}
             defaultStandard={standard}
+            experimentalBech32={experimentalBech32}
+            onExperimentalBech32Change={setExperimentalBech32}
             account={account}
             changeIndex={changeIndex}
             defaultStartIndex={startIndex}
@@ -341,6 +347,8 @@ export default function App() {
             mnemonic={mnemonic}
             targetAddress={targetAddress}
             standard={standard}
+            experimentalBech32={experimentalBech32}
+            onExperimentalBech32Change={setExperimentalBech32}
             account={account}
             changeIndex={changeIndex}
             startIndex={startIndex}

@@ -5,27 +5,33 @@ import { ripemd160 } from '@noble/hashes/legacy.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, concatBytes } from '@noble/hashes/utils.js';
 import { bech32, createBase58check } from '@scure/base';
-import type { AddressStandard } from '../lib/types';
+import type { AddressEncoding, AddressStandard, DerivationPurpose } from '../lib/types';
 import { runInterruptibleBatch, type BatchControlState } from '../lib/workerPause';
 
 const b58check = createBase58check(sha256);
 
-const PURPOSE_MAP: Record<AddressStandard, number> = {
+const PURPOSE_MAP: Record<AddressStandard, DerivationPurpose> = {
   bip84: 84,
   bip49: 49,
   bip44: 44,
+};
+
+const DEFAULT_ENCODING_MAP: Record<AddressStandard, AddressEncoding> = {
+  bip84: 'p2wpkh',
+  bip49: 'p2sh-p2wpkh',
+  bip44: 'p2pkh',
 };
 
 function hash160(bytes: Uint8Array): Uint8Array {
   return ripemd160(sha256(bytes));
 }
 
-function pubkeyToAddress(pubkey: Uint8Array, standard: AddressStandard): string {
+function encodePubkeyAddress(pubkey: Uint8Array, encoding: AddressEncoding): string {
   const pubHash = hash160(pubkey);
-  if (standard === 'bip84') {
+  if (encoding === 'p2wpkh') {
     return bech32.encode('bc', [0, ...bech32.toWords(pubHash)]);
   }
-  if (standard === 'bip49') {
+  if (encoding === 'p2sh-p2wpkh') {
     const witnessScript = concatBytes(new Uint8Array([0x00, 0x14]), pubHash);
     return b58check.encode(concatBytes(new Uint8Array([0x05]), hash160(witnessScript)));
   }
@@ -47,6 +53,7 @@ export interface WorkerRequestMessage {
   candidates: string[];
   targets: string[];
   standards: AddressStandard[];
+  experimentalBech32?: boolean;
   account: number;
   change: number;
   startIndex: number;
@@ -83,6 +90,9 @@ export interface WorkerMatchResponse {
   batchId: number;
   passphrase: string;
   standard: AddressStandard;
+  purpose: DerivationPurpose;
+  encoding: AddressEncoding;
+  experimentalBech32: boolean;
   path: string;
   address: string;
   publicKeyHex: string;
@@ -128,6 +138,7 @@ self.onmessage = async (event: MessageEvent<WorkerIncoming>) => {
     candidates,
     targets,
     standards,
+    experimentalBech32 = false,
     account,
     change,
     startIndex,
@@ -162,19 +173,25 @@ self.onmessage = async (event: MessageEvent<WorkerIncoming>) => {
         for (let s = 0; s < standards.length; s++) {
           const std = standards[s];
           const purpose = PURPOSE_MAP[std];
+          const encoding: AddressEncoding = experimentalBech32
+            ? 'p2wpkh'
+            : DEFAULT_ENCODING_MAP[std];
           const acctNode = root.derive(`m/${purpose}'/0'/${safeAccount}'/${safeChange}`);
 
           for (let offset = 0; offset < safeCount; offset++) {
             const idx = safeStartIndex + offset;
             const child = acctNode.deriveChild(idx);
             if (!child.publicKey) continue;
-            const address = pubkeyToAddress(child.publicKey, std);
+            const address = encodePubkeyAddress(child.publicKey, encoding);
             if (targetSet.has(address.toLowerCase())) {
               resultHolder.match = {
                 type: 'match',
                 batchId,
                 passphrase,
                 standard: std,
+                purpose,
+                encoding,
+                experimentalBech32,
                 path: `m/${purpose}'/0'/${safeAccount}'/${safeChange}/${idx}`,
                 address,
                 publicKeyHex: bytesToHex(child.publicKey),

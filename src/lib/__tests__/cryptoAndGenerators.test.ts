@@ -6,6 +6,9 @@ import { hexToBytes } from '@noble/hashes/utils.js';
 import {
   deriveAddressesFromSeed,
   deriveSeedHexAndBytes,
+  encodePubkeyAddress,
+  getEffectiveEncoding,
+  getStandardEncoding,
   normalizeMnemonic,
   normalizePassphrase,
   runKittenCalibration,
@@ -324,3 +327,146 @@ test('case 4: worker batch pauses promptly mid-batch and resumes without skippin
   assert.deepEqual(visited, allCandidates);
   assert.equal(new Set(visited).size, allCandidates.length);
 });
+
+test('experimental mode: separates derivation purpose (44, 49, 84) from P2WPKH Bech32 address encoding', async () => {
+  // Default conventional encodings remain unchanged
+  assert.equal(getStandardEncoding('bip84'), 'p2wpkh');
+  assert.equal(getStandardEncoding('bip49'), 'p2sh-p2wpkh');
+  assert.equal(getStandardEncoding('bip44'), 'p2pkh');
+  assert.equal(getEffectiveEncoding('bip84', false), 'p2wpkh');
+  assert.equal(getEffectiveEncoding('bip49', false), 'p2sh-p2wpkh');
+  assert.equal(getEffectiveEncoding('bip44', false), 'p2pkh');
+
+  // Experimental mode forces P2WPKH Bech32 for every purpose
+  assert.equal(getEffectiveEncoding('bip84', true), 'p2wpkh');
+  assert.equal(getEffectiveEncoding('bip49', true), 'p2wpkh');
+  assert.equal(getEffectiveEncoding('bip44', true), 'p2wpkh');
+
+  const { seedBytes } = await deriveSeedHexAndBytes(
+    PUZZLE_CONSTANTS.kittenCalibrationMnemonic,
+    '',
+  );
+
+  const conventional84 = deriveAddressesFromSeed(seedBytes, 'bip84', 0, 0, 0, 1)[0];
+  const conventional49 = deriveAddressesFromSeed(seedBytes, 'bip49', 0, 0, 0, 1)[0];
+  const conventional44 = deriveAddressesFromSeed(seedBytes, 'bip44', 0, 0, 0, 1)[0];
+
+  assert.equal(conventional84.address, PUZZLE_CONSTANTS.noPassphraseAddress);
+  assert.equal(conventional84.purpose, 84);
+  assert.equal(conventional84.encoding, 'p2wpkh');
+  assert.equal(conventional49.purpose, 49);
+  assert.equal(conventional49.encoding, 'p2sh-p2wpkh');
+  assert.ok(conventional49.address.startsWith('3'));
+  assert.equal(conventional44.purpose, 44);
+  assert.equal(conventional44.encoding, 'p2pkh');
+  assert.ok(conventional44.address.startsWith('1'));
+
+  const exp84 = deriveAddressesFromSeed(seedBytes, 'bip84', 0, 0, 0, 1, undefined, 'p2wpkh')[0];
+  const exp49 = deriveAddressesFromSeed(seedBytes, 'bip49', 0, 0, 0, 1, undefined, 'p2wpkh')[0];
+  const exp44 = deriveAddressesFromSeed(seedBytes, 'bip44', 0, 0, 0, 1, undefined, 'p2wpkh')[0];
+
+  // Derivation paths are exact and distinct per purpose
+  assert.equal(exp84.path, "m/84'/0'/0'/0/0");
+  assert.equal(exp49.path, "m/49'/0'/0'/0/0");
+  assert.equal(exp44.path, "m/44'/0'/0'/0/0");
+
+  // All experimental modes emit Bech32 P2WPKH addresses from each purpose's derived pubkey
+  for (const row of [exp84, exp49, exp44]) {
+    assert.equal(row.encoding, 'p2wpkh');
+    assert.ok(row.address.startsWith('bc1q'), `Expected bc1q prefix for ${row.path}, got ${row.address}`);
+    assert.equal(row.address, encodePubkeyAddress(hexToBytes(row.publicKeyHex), 'p2wpkh'));
+    assert.equal('wif' in row, false);
+    assert.equal('privateKey' in row, false);
+  }
+
+  // Experimental purpose 84' matches standard BIP-84 calibration identically
+  assert.equal(exp84.address, conventional84.address);
+  // Experimental 44'/49' differ from conventional 1.../3... addresses and from each other
+  assert.notEqual(exp49.address, conventional49.address);
+  assert.notEqual(exp44.address, conventional44.address);
+  assert.notEqual(exp49.address, exp84.address);
+  assert.notEqual(exp44.address, exp84.address);
+  assert.notEqual(exp49.address, exp44.address);
+  // Same derived compressed public key for each purpose regardless of output encoding
+  assert.equal(exp49.publicKeyHex, conventional49.publicKeyHex);
+  assert.equal(exp44.publicKeyHex, conventional44.publicKeyHex);
+
+  // Account, change, startIndex, and count remain configurable in experimental mode
+  const slice = deriveAddressesFromSeed(seedBytes, 'bip44', 1, 1, 3, 2, undefined, 'p2wpkh');
+  assert.deepEqual(
+    slice.map((r) => r.path),
+    ["m/44'/0'/1'/1/3", "m/44'/0'/1'/1/4"],
+  );
+  assert.ok(slice.every((r) => r.encoding === 'p2wpkh' && r.address.startsWith('bc1q')));
+});
+
+test('experimental mode: target comparison uses P2WPKH Bech32 uniformly across purposes 44, 49, and 84', async () => {
+  const { seedBytes } = await deriveSeedHexAndBytes(
+    PUZZLE_CONSTANTS.kittenCalibrationMnemonic,
+    '',
+  );
+
+  for (const standard of ['bip84', 'bip49', 'bip44'] as const) {
+    const expRow = deriveAddressesFromSeed(seedBytes, standard, 0, 0, 0, 1, undefined, 'p2wpkh')[0];
+    const targetSet = new Set([expRow.address]);
+
+    const expMatched = deriveAddressesFromSeed(seedBytes, standard, 0, 0, 0, 1, targetSet, 'p2wpkh')[0];
+    const convMatched = deriveAddressesFromSeed(seedBytes, standard, 0, 0, 0, 1, targetSet)[0];
+
+    assert.equal(expMatched.isMatch, true, `Expected experimental ${standard} to match its bc1q target`);
+    if (standard === 'bip84') {
+      assert.equal(convMatched.isMatch, true);
+    } else {
+      assert.equal(convMatched.isMatch, false, `Conventional ${standard} must not match a bc1q target`);
+    }
+  }
+});
+
+test('experimental mode: generated Python runner and browser worker match decoupled P2WPKH behavior', async () => {
+  const { readFileSync } = await import('node:fs');
+
+  // Python runner with experimentalBech32 enabled
+  const expScript = buildPythonRunnerScript({
+    mnemonic: PUZZLE_CONSTANTS.kittenCalibrationMnemonic,
+    targets: [PUZZLE_CONSTANTS.targetAddress],
+    standards: ['bip84', 'bip49', 'bip44'],
+    account: 0,
+    change: 0,
+    startIndex: 2,
+    addressCount: 4,
+    experimentalBech32: true,
+  });
+  assert.equal(expScript.includes('EXPERIMENTAL_BECH32_ONLY = True'), true);
+  assert.equal(expScript.includes('Bip32Slip10Secp256k1'), true);
+  assert.equal(expScript.includes('P2WPKHAddrEncoder.EncodeKey(pubkey_bytes, hrp="bc")'), true);
+  assert.equal(expScript.includes('--experimental-bech32'), true);
+  assert.equal(expScript.includes('NOT conventional BIP-44/BIP-49'), true);
+  assert.equal(expScript.includes('unicodedata.normalize("NFKD"'), true);
+  assert.equal(expScript.includes('DEFAULT_START_INDEX = 2'), true);
+  assert.equal(expScript.includes('ToWif'), false);
+  assert.equal(expScript.includes('PrivateKey()'), false);
+
+  // Python runner default mode preserves conventional encoding map and disables experimental flag
+  const defaultScript = buildPythonRunnerScript({
+    mnemonic: PUZZLE_CONSTANTS.kittenCalibrationMnemonic,
+    targets: [PUZZLE_CONSTANTS.targetAddress],
+    standards: ['bip84'],
+    account: 0,
+    change: 0,
+    startIndex: 0,
+    addressCount: 1,
+    experimentalBech32: false,
+  });
+  assert.equal(defaultScript.includes('EXPERIMENTAL_BECH32_ONLY = False'), true);
+  assert.equal(defaultScript.includes('DEFAULT_ENCODING_MAP'), true);
+  assert.equal(defaultScript.includes('ToWif'), false);
+  assert.equal(defaultScript.includes('PrivateKey()'), false);
+
+  // Browser worker uses identical decoupled encoding logic without private keys/WIF
+  const workerSource = readFileSync(new URL('../../workers/passphraseWorker.ts', import.meta.url), 'utf8');
+  assert.equal(workerSource.includes('experimentalBech32'), true);
+  assert.equal(workerSource.includes('encodePubkeyAddress'), true);
+  assert.equal(workerSource.includes('DEFAULT_ENCODING_MAP'), true);
+  assert.equal(/privateKeyToWif|ToWif|PrivateKey\(|\bwif\b/i.test(workerSource), false);
+});
+

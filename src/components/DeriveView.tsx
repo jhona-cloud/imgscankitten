@@ -14,8 +14,10 @@ import {
 import {
   deriveAddressesFromSeed,
   deriveSeedHexAndBytes,
+  ENCODING_LABELS,
   formatBytes,
   generateRandomMnemonic,
+  getEffectiveEncoding,
   inspectMnemonic,
   processFileToMnemonic,
   STANDARD_META,
@@ -37,6 +39,8 @@ interface DeriveViewProps {
   onTargetAddressChange: (value: string) => void;
   standard: AddressStandard;
   onStandardChange: (value: AddressStandard) => void;
+  experimentalBech32: boolean;
+  onExperimentalBech32Change: (value: boolean) => void;
   account: number;
   onAccountChange: (value: number) => void;
   changeIndex: number;
@@ -57,6 +61,8 @@ export function DeriveView({
   onTargetAddressChange,
   standard,
   onStandardChange,
+  experimentalBech32,
+  onExperimentalBech32Change,
   account,
   onAccountChange,
   changeIndex,
@@ -148,6 +154,7 @@ export function DeriveView({
       .then(({ seedBytes, seedHex: computedHex }) => {
         if (cancelled) return;
         setSeedHex(computedHex);
+        const encodingOverride = experimentalBech32 ? 'p2wpkh' : undefined;
         const derived = deriveAddressesFromSeed(
           seedBytes,
           standard,
@@ -156,6 +163,7 @@ export function DeriveView({
           startIndex,
           Math.max(1, Math.min(20, addressCount)),
           targetSet,
+          encodingOverride,
         );
         setAddresses(derived);
       })
@@ -171,6 +179,7 @@ export function DeriveView({
     validation.normalized,
     passphrase,
     standard,
+    experimentalBech32,
     account,
     changeIndex,
     startIndex,
@@ -454,7 +463,8 @@ export function DeriveView({
             <div className="flex items-center justify-between gap-4 flex-wrap">
               <div>
                 <p className="text-xs text-slate-500">
-                  Resulting {STANDARD_META[standard].shortLabel} address (
+                  Resulting {STANDARD_META[standard].shortLabel} path ·{' '}
+                  {ENCODING_LABELS[getEffectiveEncoding(standard, experimentalBech32)]} (
                   {passphrase === '' ? 'blank passphrase' : 'with your guess'})
                 </p>
                 <div className="flex items-center gap-2 mt-1">
@@ -599,9 +609,9 @@ export function DeriveView({
                     onChange={(e) => onStandardChange(e.target.value as AddressStandard)}
                     className="w-full h-9 px-2 text-xs bg-white border border-slate-200 rounded-lg text-slate-900 focus:border-[#C2410C] focus:outline-none"
                   >
-                    <option value="bip84">BIP-84 (Primary)</option>
-                    <option value="bip49">BIP-49</option>
-                    <option value="bip44">BIP-44</option>
+                    <option value="bip84">BIP-84 (Default)</option>
+                    <option value="bip49">Purpose 49&apos;</option>
+                    <option value="bip44">Purpose 44&apos;</option>
                   </select>
                 </div>
                 <div>
@@ -628,6 +638,25 @@ export function DeriveView({
                   />
                 </div>
               </div>
+            </div>
+
+            <div className="bg-amber-50/70 border border-amber-200 rounded-lg p-3.5 space-y-1.5 text-xs">
+              <label className="inline-flex items-start gap-2 font-medium text-amber-950 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={experimentalBech32}
+                  onChange={(e) => onExperimentalBech32Change(e.target.checked)}
+                  className="mt-0.5 accent-[#C2410C]"
+                />
+                <span>
+                  Experimental: encode alternative HD paths (44&apos;, 49&apos;, 84&apos;) as P2WPKH Bech32
+                  (bc1q…)
+                </span>
+              </label>
+              <p className="text-[11px] text-amber-900/90 pl-5 leading-relaxed">
+                Not conventional BIP-44/BIP-49 derivation. Tests alternative derivation purposes using the
+                target&apos;s P2WPKH Bech32 script format.
+              </p>
             </div>
 
             {seedHex ? (
